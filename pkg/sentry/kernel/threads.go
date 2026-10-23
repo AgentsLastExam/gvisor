@@ -763,3 +763,23 @@ func (t *Task) Children() map[*Task]struct{} {
 
 	return children
 }
+
+// ChildProcessIDs returns a snapshot of the process IDs of t's children
+// visible in pidns. The task and pidns must belong to the same TaskSet.
+func (t *Task) ChildProcessIDs(pidns *PIDNamespace) []ThreadID {
+	t.tg.pidns.owner.mu.RLock()
+	defer t.tg.pidns.owner.mu.RUnlock()
+
+	// An exec can change a group's leader. Resolve IDs while the same
+	// lock protects both the leader and the namespace's task map.
+	ids := make([]ThreadID, 0, len(t.children))
+	for child := range t.children {
+		if child != child.tg.leader {
+			continue
+		}
+		if id := pidns.tids[child]; id != 0 {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}

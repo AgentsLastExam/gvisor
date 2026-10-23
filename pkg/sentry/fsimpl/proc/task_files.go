@@ -18,7 +18,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -1759,26 +1759,11 @@ type childrenData struct {
 
 // Generate implements vfs.DynamicBytesSource.Generate.
 func (d *childrenData) Generate(ctx context.Context, buf *bytes.Buffer) error {
-	children := d.task.Children()
-	var childrenTIDs []int
-	for childTask := range children {
-		tid := d.pidns.IDOfTask(childTask)
-		if tid == 0 {
-			// Reaped children have tid 0. Linux never reports 0 here.
-			continue
-		}
-		childrenTIDs = append(childrenTIDs, int(tid))
+	ids := d.task.ChildProcessIDs(d.pidns)
+	slices.Sort(ids)
+	for _, id := range ids {
+		fmt.Fprintf(buf, "%d ", id)
 	}
-
-	// The TIDs need to be in sorted order in accordance with the Linux implementation.
-	sort.Ints(childrenTIDs)
-
-	for _, childrenTID := range childrenTIDs {
-		// It contains a space-separated list of child tasks of the `task`.
-		// Each task is represented by its TID.
-		fmt.Fprintf(buf, "%d ", childrenTID)
-	}
-
 	return nil
 }
 
