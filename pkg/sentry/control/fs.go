@@ -15,6 +15,7 @@
 package control
 
 import (
+	"cmp"
 	"fmt"
 	"io"
 	"os"
@@ -78,9 +79,26 @@ func (f *Fs) TarRootfsUpperLayer(o *controlapi.TarRootfsUpperLayerOpts, _ *struc
 
 	root := mntns.Root(ctx)
 	defer root.DecRef(ctx)
-	ts, ok := root.Mount().Filesystem().Impl().(vfs.TarSerializer)
+	target := root
+	if o.Mount != "" {
+		creds := auth.NewRootCredentials(f.Kernel.RootUserNamespace())
+		vd, err := f.Kernel.VFS().GetDentryAt(ctx, creds, &vfs.PathOperation{
+			Root:  root,
+			Start: root,
+			Path:  fspath.Parse(o.Mount),
+		}, &vfs.GetDentryOptions{})
+		if err != nil {
+			return fmt.Errorf("failed to resolve %q: %w", o.Mount, err)
+		}
+		defer vd.DecRef(ctx)
+		if vd.Dentry() != vd.Mount().Root() {
+			return fmt.Errorf("%q is not a mount point", o.Mount)
+		}
+		target = vd
+	}
+	ts, ok := target.Mount().Filesystem().Impl().(vfs.TarSerializer)
 	if !ok {
-		return fmt.Errorf("rootfs is not an overlayfs")
+		return fmt.Errorf("%s is not an overlayfs", cmp.Or(o.Mount, "rootfs"))
 	}
 	if err := ts.TarUpperLayer(ctx, outFD); err != nil {
 		return fmt.Errorf("failed to serialize rootfs upper layer to tar: %v", err)
