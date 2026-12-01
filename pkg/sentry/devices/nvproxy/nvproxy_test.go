@@ -15,11 +15,13 @@
 package nvproxy
 
 import (
+	"runtime"
 	"strings"
 	"testing"
 
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/nvgpu"
+	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 	"gvisor.dev/gvisor/pkg/seccomp"
 	"gvisor.dev/gvisor/pkg/sentry/devices/nvproxy/nvconf"
 )
@@ -262,6 +264,32 @@ func TestHandlers(t *testing.T) {
 	})
 }
 
+func TestPopulatePageableRequiresUVMFile(t *testing.T) {
+	// Missing the UVM file identifies a tools-device ioctl. Reject it before
+	// attempting to use task memory or the driver.
+	if _, err := uvmPopulatePageable(&uvmIoctlState{}); !linuxerr.Equals(linuxerr.EINVAL, err) {
+		t.Errorf("uvmPopulatePageable without a UVM file: got %v, want EINVAL", err)
+	}
+}
+
+// TestHostMMIOIoctlRulesMatchUVMMode checks that stub processes are granted
+// host-mm ioctls only where application-mm UVM can be selected.
+func TestHostMMIOIoctlRulesMatchUVMMode(t *testing.T) {
+	for _, caps := range []nvconf.DriverCaps{
+		0,
+		nvconf.CapVideo,
+		nvconf.CapCompute,
+		nvconf.CapUtility,
+		nvconf.CapCompute | nvconf.CapProfiling,
+		nvconf.ValidCapabilities,
+	} {
+		want := runtime.GOARCH == "arm64" && caps&(nvconf.CapCompute|nvconf.CapUtility) != 0
+		if got := HostMMIOIoctlRules(caps) != nil; got != want {
+			t.Errorf("HostMMIOIoctlRules(%v) non-nil = %t, want %t on %s", caps, got, want, runtime.GOARCH)
+		}
+	}
+}
+
 // TestFilterCapabilities loosely verifies that the seccomp filters have the
 // expected number of entries relative to the capabilities that are enabled
 // by comparing them against what the ABI handlers would suggest.
@@ -281,7 +309,12 @@ func TestFilterCapabilities(t *testing.T) {
 		nvproxyOnlyFrontendIoctls = map[uint32]struct{}{ /* Empty right now. */ }
 
 		// Set of UVM ioctls that nvproxy accepts but does not forward to the host.
-		nonForwardedUVMIoctls = map[uint32]struct{}{ /* Empty right now. */ }
+		nonForwardedUVMIoctls = map[uint32]struct{}{
+			// On /dev/nvidia-uvm this ioctl runs in the application's host mm,
+			// not the Sentry. On /dev/nvidia-uvm-tools nvproxy rejects it; see
+			// TestPopulatePageableRequiresUVMFile.
+			nvgpu.UVM_POPULATE_PAGEABLE: {},
+		}
 
 		// Set of UVM ioctls that nvproxy makes but does not accept from the
 		// application.
