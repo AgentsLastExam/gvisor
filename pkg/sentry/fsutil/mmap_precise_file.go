@@ -81,6 +81,11 @@ func (f *MmapPreciseFile) RequireAddrEqualsFileOffset() {
 	f.addrMustEqualFileOffset = true
 }
 
+// AddrEqualsFileOffset returns true if RequireAddrEqualsFileOffset was called.
+func (f *MmapPreciseFile) AddrEqualsFileOffset() bool {
+	return f.addrMustEqualFileOffset
+}
+
 func (f *MmapPreciseFile) close() {
 	if f.fd >= 0 {
 		unix.Close(f.fd)

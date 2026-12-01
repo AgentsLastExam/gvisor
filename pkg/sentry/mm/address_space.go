@@ -180,9 +180,10 @@ func (mm *MemoryManager) mapASLocked(ctx context.Context, pseg pmaIterator, ar h
 		if perms.Any() { // MapFile precondition
 			// If the length of the mapping exceeds singleMapThreshold, call
 			// AddressSpace.MapFile() on singleMapThreshold-aligned chunks so
-			// we can check ctx.Killed() reasonably frequently.
+			// we can check ctx.Killed() reasonably frequently, unless the
+			// file must be mapped whole.
 			const singleMapThreshold = 1 << 30
-			if pmaMapAR.Length() <= singleMapThreshold {
+			if pmaMapAR.Length() <= singleMapThreshold || mapWhole(pma.file) {
 				if err := mm.as.MapFile(pmaMapAR.Start, pma.file, pseg.fileRangeOf(pmaMapAR), perms, platformEffect == memmap.PlatformEffectCommit); err != nil {
 					return err
 				}
@@ -205,6 +206,16 @@ func (mm *MemoryManager) mapASLocked(ctx context.Context, pseg pmaIterator, ar h
 		pseg = pseg.NextSegment()
 	}
 	return nil
+}
+
+// mapWhole returns true if f is mapped at addresses equal to its offsets
+// (fsutil.MmapPreciseFile.RequireAddrEqualsFileOffset), as NVIDIA's UVM device
+// files are. UVM makes one managed VA range of each host mapping of such a
+// file and accepts only a range that one of them spans exactly, so its pmas
+// are never mapped in windows.
+func mapWhole(f memmap.File) bool {
+	w, ok := f.(interface{ AddrEqualsFileOffset() bool })
+	return ok && w.AddrEqualsFileOffset()
 }
 
 // unmapASLocked removes all AddressSpace mappings for addresses in ar.
