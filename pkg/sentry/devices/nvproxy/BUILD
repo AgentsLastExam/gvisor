@@ -64,6 +64,8 @@ go_library(
         "uvm_tools.go",
         "uvm_unsafe.go",
         "version.go",
+        "vidmem.go",
+        "vidmem_uvm.go",
     ],
     visibility = [
         "//pkg/sentry:internal",
@@ -103,12 +105,19 @@ go_library(
 
 go_test(
     name = "nvproxy_test",
-    srcs = ["nvproxy_test.go"],
+    srcs = [
+        "nvproxy_test.go",
+        "vidmem_test.go",
+    ],
     embed = [":nvproxy"],
     deps = [
         "//pkg/abi/nvgpu",
+        "//pkg/context",
+        "//pkg/hostarch",
         "//pkg/seccomp",
         "//pkg/sentry/devices/nvproxy/nvconf",
+        "//pkg/sentry/memmap",
+        "//pkg/sync",
         "@org_golang_x_sys//unix:go_default_library",
     ],
 )

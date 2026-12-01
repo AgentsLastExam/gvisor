@@ -428,7 +428,12 @@ func frontendRegisterFD(fi *frontendIoctlState) (uintptr, error) {
 	}
 	ioctlParams.CtlFD = ctlFile.hostFD
 	// The returned ctl_fd can't change, so skip copying out.
-	return frontendIoctlInvokeNoStatus(fi, &ioctlParams)
+	n, err := frontendIoctlInvokeNoStatus(fi, &ioctlParams)
+	if err == nil && fi.fd.dev.nvp.vidmemLimit != 0 {
+		// fi.fd's file now holds ctlFile's (vidmem.go).
+		fi.fd.memmapFile.vidmemHold(&ctlFile.memmapFile)
+	}
+	return n, err
 }
 
 // frontendExportToDMABufFD handles NV_ESC_EXPORT_TO_DMABUF_FD. CUDA uses this
@@ -441,6 +446,11 @@ func frontendExportToDMABufFD[Params any, PtrParams hasFrontendFDAndStatusPtr[Pa
 	}
 	if _, err := ioctlParams.CopyIn(fi.t, fi.ioctlParamsAddr); err != nil {
 		return 0, err
+	}
+	if fi.fd.dev.nvp.vidmemLimit != 0 {
+		// The dma-buf would keep the memory it exports allocated while the
+		// kernel holds it, beyond the GPU memory limit (vidmem.go).
+		return 0, frontendFailWithStatus(fi, ioctlParams, nvgpu.NV_ERR_NOT_SUPPORTED)
 	}
 
 	// The FD field is both input and output (see nv_dma_buf_export() in

@@ -65,6 +65,7 @@ func (dev *uvmDevice) Open(ctx context.Context, mnt *vfs.Mount, vfsd *vfs.Dentry
 	}
 	fd.memmapFile.SetFD(int(fd.hostFD))
 	fd.memmapFile.RequireAddrEqualsFileOffset()
+	fd.memmapFile.nvp = dev.nvp
 	return &fd.vfsfd, nil
 }
 
@@ -255,6 +256,10 @@ func uvmMMInitialize(ui *uvmIoctlState) (uintptr, error) {
 	ioctlParams.UvmFD = origFD
 	if err != nil {
 		return n, err
+	}
+	if ioctlParams.RMStatus == nvgpu.NV_OK && ui.fd != nil && ui.fd.memmapFile.vidmemTracked() {
+		// The MM file now holds the VA space's file (vidmem_uvm.go).
+		ui.fd.memmapFile.vidmemHold(&uvmFile.memmapFile)
 	}
 	// If the host VA space is in multi-process sharing mode only because
 	// uvmInitialize added the flag, the host driver returns

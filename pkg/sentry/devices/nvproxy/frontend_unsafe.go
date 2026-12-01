@@ -512,6 +512,14 @@ func ctrlClientSystemGetP2PCapsV550(fi *frontendIoctlState, ioctlParams *nvgpu.N
 }
 
 func rmAllocInvoke[Params any](fi *frontendIoctlState, ioctlParams *nvgpu.NVOS64_PARAMETERS, allocParams *Params, isNVOS64 bool, addObjLocked func(fi *frontendIoctlState, client *rootClient, ioctlParams *nvgpu.NVOS64_PARAMETERS, rightsRequested nvgpu.RS_ACCESS_MASK, allocParams *Params)) (uintptr, error) {
+	return rmAllocInvokeChecked(fi, ioctlParams, allocParams, isNVOS64, nil /* checkLocked */, addObjLocked)
+}
+
+// rmAllocInvokeChecked is rmAllocInvoke, except that if checkLocked is not
+// nil, it is called first with the client locked, and the allocation fails
+// with the status it returns, without calling the driver, unless that is
+// NV_OK.
+func rmAllocInvokeChecked[Params any](fi *frontendIoctlState, ioctlParams *nvgpu.NVOS64_PARAMETERS, allocParams *Params, isNVOS64 bool, checkLocked func(fi *frontendIoctlState, client *rootClient, ioctlParams *nvgpu.NVOS64_PARAMETERS, allocParams *Params) uint32, addObjLocked func(fi *frontendIoctlState, client *rootClient, ioctlParams *nvgpu.NVOS64_PARAMETERS, rightsRequested nvgpu.RS_ACCESS_MASK, allocParams *Params)) (uintptr, error) {
 	defer runtime.KeepAlive(allocParams) // since we convert to non-pointer-typed P64
 
 	// Temporarily replace application pointers with sentry pointers.
@@ -536,6 +544,14 @@ func rmAllocInvoke[Params any](fi *frontendIoctlState, ioctlParams *nvgpu.NVOS64
 			ioctlParams.PAllocParms = origPAllocParms
 			ioctlParams.PRightsRequested = origPRightsRequested
 			return 0, rmAllocFailWithStatus(fi, ioctlParams, isNVOS64, nvgpu.NV_ERR_INVALID_CLIENT)
+		}
+	}
+	if checkLocked != nil {
+		if status := checkLocked(fi, client, ioctlParams, allocParams); status != nvgpu.NV_OK {
+			unlock()
+			ioctlParams.PAllocParms = origPAllocParms
+			ioctlParams.PRightsRequested = origPRightsRequested
+			return 0, rmAllocFailWithStatus(fi, ioctlParams, isNVOS64, status)
 		}
 	}
 	// Invoke the driver ioctl and restore application pointers. We always pass
@@ -569,6 +585,22 @@ func rmAllocInvoke[Params any](fi *frontendIoctlState, ioctlParams *nvgpu.NVOS64
 		return n, err
 	}
 	return n, nil
+}
+
+// frontendRMFree frees the object with handle h and parent hParent in the
+// client with handle hClient, through fd's host file, as the application's
+// NV_ESC_RM_FREE would. It returns the driver's status.
+func frontendRMFree(fd *frontendFD, hClient, hParent, h nvgpu.Handle) (uint32, error) {
+	ioctlParams := nvgpu.NVOS00_PARAMETERS{
+		HRoot:         hClient,
+		HObjectParent: hParent,
+		HObjectOld:    h,
+	}
+	_, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(fd.hostFD), frontendIoctlCmd(nvgpu.NV_ESC_RM_FREE, nvgpu.SizeofNVOS00Parameters), uintptr(unsafe.Pointer(&ioctlParams)))
+	if errno != 0 {
+		return 0, errno
+	}
+	return ioctlParams.Status, nil
 }
 
 func rmIdleChannelsInvoke(fi *frontendIoctlState, ioctlParams *nvgpu.NVOS30_PARAMETERS, clientsBuf, devicesBuf, channelsBuf *byte) (uintptr, error) {
@@ -607,6 +639,14 @@ func rmVidHeapControlAllocSize(fi *frontendIoctlState, ioctlParams *nvgpu.NVOS32
 		allocSizeParams.Address = origAddress
 		return 0, frontendFailWithStatus(fi, ioctlParams, nvgpu.NV_ERR_INVALID_CLIENT)
 	}
+	// With a GPU memory limit, charge device memory against it (vidmem.go).
+	nvp := fi.fd.dev.nvp
+	a := vidmemAlloc{nvp: nvp}
+	if status := a.checkHeapLocked(fi.ctx, client, ioctlParams.HObjectParent, allocSizeParams); status != nvgpu.NV_OK {
+		unlock()
+		allocSizeParams.Address = origAddress
+		return 0, frontendFailWithStatus(fi, ioctlParams, status)
+	}
 	n, err := frontendIoctlInvoke(fi, ioctlParams)
 	if err == nil && ioctlParams.Status == nvgpu.NV_OK {
 		// src/nvidia/interface/deprecated/rmapi_deprecated_vidheapctrl.c:_rmVidHeapControlAllocCommon()
@@ -620,9 +660,14 @@ func rmVidHeapControlAllocSize(fi *frontendIoctlState, ioctlParams *nvgpu.NVOS32
 			} else if (allocSizeParams.Attr>>nvgpu.NVOS32_ATTR_LOCATION_SHIFT)&nvgpu.NVOS32_ATTR_LOCATION_MASK == nvgpu.NVOS32_ATTR_LOCATION_VIDMEM {
 				classID = nvgpu.NV01_MEMORY_LOCAL_USER
 			}
-			fi.fd.dev.nvp.objAdd(fi.ctx, client, allocSizeParams.HMemory, classID, &miscObject{}, ioctlParams.HObjectParent)
+			if a.charge == nil {
+				nvp.objAdd(fi.ctx, client, allocSizeParams.HMemory, classID, &miscObject{}, ioctlParams.HObjectParent)
+			} else {
+				ioctlParams.Status = a.addHeapLocked(fi, client, ioctlParams.HObjectParent, classID, allocSizeParams)
+			}
 		}
 	}
+	a.done(fi.ctx)
 	unlock()
 	allocSizeParams.Address = origAddress
 	if err != nil {
