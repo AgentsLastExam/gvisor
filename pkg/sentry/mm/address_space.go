@@ -178,11 +178,14 @@ func (mm *MemoryManager) mapASLocked(ctx context.Context, pseg pmaIterator, ar h
 			perms.Write = false
 		}
 		if perms.Any() { // MapFile precondition
-			// If the length of the mapping exceeds singleMapThreshold, call
-			// AddressSpace.MapFile() on singleMapThreshold-aligned chunks so
-			// we can check ctx.Killed() reasonably frequently.
+			// If the length of a mapping of the MemoryFile exceeds
+			// singleMapThreshold, call AddressSpace.MapFile() on
+			// singleMapThreshold-aligned chunks so we can check ctx.Killed()
+			// reasonably frequently. Other files' pmas are mapped whole, as
+			// the application mapped them: a device may need one host mapping
+			// per application mapping, as UVM needs one per managed range.
 			const singleMapThreshold = 1 << 30
-			if pmaMapAR.Length() <= singleMapThreshold {
+			if _, ok := pma.file.(*pgalloc.MemoryFile); !ok || pmaMapAR.Length() <= singleMapThreshold {
 				if err := mm.as.MapFile(pmaMapAR.Start, pma.file, pseg.fileRangeOf(pmaMapAR), perms, platformEffect == memmap.PlatformEffectCommit); err != nil {
 					return err
 				}
