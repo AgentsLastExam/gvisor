@@ -27,6 +27,7 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/arch"
 	"gvisor.dev/gvisor/pkg/sentry/ktime"
 	"gvisor.dev/gvisor/pkg/sentry/memmap"
+	"gvisor.dev/gvisor/pkg/sentry/pgalloc"
 	"gvisor.dev/gvisor/pkg/sentry/platform"
 )
 
@@ -313,6 +314,11 @@ func (app *runApp) execute(t *Task) taskRunState {
 			if err == nil {
 				// The fault was handled appropriately.
 				// We can resume running the application.
+				return (*runApp)(nil)
+			}
+			if err == pgalloc.ErrMemoryLimit && t.waitForOOMKill() {
+				// The OOM killer has freed memory or killed this task;
+				// fault again.
 				return (*runApp)(nil)
 			}
 

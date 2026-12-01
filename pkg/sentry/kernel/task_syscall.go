@@ -29,6 +29,7 @@ import (
 	"gvisor.dev/gvisor/pkg/metric"
 	"gvisor.dev/gvisor/pkg/sentry/arch"
 	"gvisor.dev/gvisor/pkg/sentry/memmap"
+	"gvisor.dev/gvisor/pkg/sentry/pgalloc"
 	"gvisor.dev/gvisor/pkg/sentry/platform"
 	"gvisor.dev/gvisor/pkg/sentry/seccheck"
 	pb "gvisor.dev/gvisor/pkg/sentry/seccheck/points/points_go_proto"
@@ -333,6 +334,11 @@ func (t *Task) doSyscallInvoke(sysno uintptr, args arch.SyscallArguments) taskRu
 		if ctrl.next != nil {
 			return ctrl.next
 		}
+	} else if err == pgalloc.ErrMemoryLimit && t.waitForOOMKill() {
+		// The syscall made no progress because an allocation was refused at
+		// the memory limit; run it again now that the OOM killer has freed
+		// memory, unless it killed this task.
+		return (*runSyscallReinvoke)(nil)
 	} else if err != nil {
 		t.Arch().SetReturn(uintptr(-ExtractErrno(err, int(sysno))))
 		t.haveSyscallReturn = true
