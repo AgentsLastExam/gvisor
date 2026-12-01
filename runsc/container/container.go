@@ -600,8 +600,8 @@ func (c *Container) startImpl(conf *config.Config, action string, startRoot func
 		return err
 	}
 
-	// Set container's oom_score_adj to the gofer since it is dedicated to
-	// the container, in case the gofer uses up too much memory.
+	// Set container's oom_score_adj to the gofer, unless the sandbox inherited
+	// a lower one.
 	return c.adjustGoferOOMScoreAdj()
 }
 
@@ -2297,12 +2297,17 @@ func (c *Container) IsSandboxRoot() bool {
 }
 
 // adjustGoferOOMScoreAdj sets the oom_store_adj for the container's gofer.
+//
+// Like the Sentry, the gofer gets the container's value only where it is below
+// the value the sandbox inherited. The sandbox cannot serve the container's
+// files without it, so the OOM killer must not choose it; with the stubs' value
+// it would, as soon as no stub maps more memory than the gofer holds.
 func (c *Container) adjustGoferOOMScoreAdj() error {
 	goferPid := c.GoferPid.Load()
 	if goferPid == 0 || c.Spec.Process.OOMScoreAdj == nil {
 		return nil
 	}
-	return setOOMScoreAdj(goferPid, *c.Spec.Process.OOMScoreAdj)
+	return setOOMScoreAdj(goferPid, min(*c.Spec.Process.OOMScoreAdj, c.Sandbox.OriginalOOMScoreAdj))
 }
 
 // adjustSandboxOOMScoreAdj sets the oom_score_adj for the sandbox.
@@ -2371,8 +2376,77 @@ func adjustSandboxOOMScoreAdj(s *sandbox.Sandbox, spec *specs.Spec, rootDir stri
 		return nil
 	}
 
-	// Set the lowest of all containers oom_score_adj to the sandbox.
-	return setOOMScoreAdj(s.Getpid(), lowScore)
+	// Set the lowest of all containers oom_score_adj to the processes that run
+	// them.
+	return setApplicationOOMScoreAdj(s.Getpid(), lowScore, containers[0].Sandbox.OriginalOOMScoreAdj)
+}
+
+// setApplicationOOMScoreAdj gives scoreAdj to the processes that run the
+// application: the platform's stubs, which are the children of the sandbox
+// process, or the sandbox process itself on a platform without stubs. The
+// kernel gives a stub's value to every process that shares its address space,
+// such as systrap's sysmsg threads.
+//
+// With stubs, the sandbox process, the Sentry, gets scoreAdj only where it is
+// below original, the value the Sentry inherited from its parent, so that the
+// kernel's OOM killer chooses a stub before the Sentry. Under containerd's runc
+// shim the Sentry thus keeps -998, like the shim. The application's memory
+// lives in the Sentry's memory file and little of it is mapped in any stub at a
+// time, so the Sentry has the largest resident set in the container's cgroup:
+// with the stubs' value, it would be the one killed when the container exceeds
+// its memory limit, and every process with it. Held back, it leaves the OOM
+// killer the stub that maps the most memory, normally the one allocating, and
+// only that application process dies, as under runc.
+func setApplicationOOMScoreAdj(pid, scoreAdj, original int) error {
+	if len(childProcesses(pid)) == 0 {
+		return setOOMScoreAdj(pid, scoreAdj)
+	}
+	if err := setOOMScoreAdj(pid, min(scoreAdj, original)); err != nil {
+		return err
+	}
+	// The Sentry forks the first stub at boot, before this runs, and clones
+	// every later stub from it, so a stub inherits the value its source has
+	// when it is cloned. Repeat until a pass finds no stub it has not set.
+	set := make(map[int]bool)
+	for pass := 0; pass < 10; pass++ {
+		found := false
+		for _, stub := range childProcesses(pid) {
+			if set[stub] {
+				continue
+			}
+			set[stub] = true
+			found = true
+			if err := setOOMScoreAdj(stub, scoreAdj); err != nil {
+				return err
+			}
+		}
+		if !found {
+			return nil
+		}
+	}
+	return nil
+}
+
+// childProcesses returns the PIDs of the child processes of every thread of
+// the given process.
+func childProcesses(pid int) []int {
+	tasks, err := os.ReadDir(fmt.Sprintf("/proc/%d/task", pid))
+	if err != nil {
+		return nil
+	}
+	var children []int
+	for _, task := range tasks {
+		data, err := os.ReadFile(fmt.Sprintf("/proc/%d/task/%s/children", pid, task.Name()))
+		if err != nil {
+			continue
+		}
+		for _, field := range strings.Fields(string(data)) {
+			if child, err := strconv.Atoi(field); err == nil {
+				children = append(children, child)
+			}
+		}
+	}
+	return children
 }
 
 // setOOMScoreAdj sets oom_score_adj to the given value for the given PID.
