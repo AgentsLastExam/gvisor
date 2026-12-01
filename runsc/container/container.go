@@ -1430,7 +1430,7 @@ func (c *Container) initGoferConfs(ovlConf config.Overlay2, mountHints *sentryap
 
 		overlayMedium := ovlConf.SubMountOverlayMedium()
 		overlaySize := ovlConf.SubMountOverlaySize()
-		if specutils.IsReadonlyMount(c.Spec.Mounts[i].Options) {
+		if listed, annotated := specutils.OverlaidMount(c.Spec, c.Spec.Mounts[i].Destination); !listed && (annotated || specutils.IsReadonlyMount(c.Spec.Mounts[i].Options)) {
 			overlayMedium = config.NoOverlay
 		}
 		hint := mountHints.FindMount(c.Spec.Mounts[i].Source)
