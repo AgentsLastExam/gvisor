@@ -27,6 +27,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// ErrRootlessDeviceFilter means the host denied BPF program loading in
+// an unprivileged user namespace.
+var ErrRootlessDeviceFilter = fmt.Errorf("rootless device filter: %w", unix.EPERM)
+
 // DeviceAny matches any device major or minor number in a DeviceRule.
 const DeviceAny = -1
 
@@ -133,6 +137,9 @@ func (c *cgroupV2) AllowDevices(rules []DeviceRule) error {
 	}
 	prog, err := bpfProgLoad(insns)
 	if err != nil {
+		if _, rootless := hostUIDOfRoot(); rootless && errors.Is(err, unix.EPERM) {
+			return ErrRootlessDeviceFilter
+		}
 		return fmt.Errorf("loading device filter: %w", err)
 	}
 	defer unix.Close(prog)

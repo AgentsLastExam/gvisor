@@ -1039,11 +1039,16 @@ const (
 	DeviceCgroupBestEffort
 	// DeviceCgroupSkip skips installing the rules.
 	DeviceCgroupSkip
+	// DeviceCgroupDefault permits only the rootless BPF load exception.
+	// Persist this distinction for subcontainers of the same sandbox.
+	DeviceCgroupDefault
 )
 
 // Set implements flag.Value.
 func (p *DeviceCgroupPolicy) Set(v string) error {
 	switch v {
+	case "default":
+		*p = DeviceCgroupDefault
 	case "enforce":
 		*p = DeviceCgroupEnforce
 	case "best-effort":
@@ -1067,6 +1072,8 @@ func (p *DeviceCgroupPolicy) Get() any { return *p }
 // String implements flag.Value.
 func (p DeviceCgroupPolicy) String() string {
 	switch p {
+	case DeviceCgroupDefault:
+		return "default"
 	case DeviceCgroupEnforce:
 		return "enforce"
 	case DeviceCgroupBestEffort:

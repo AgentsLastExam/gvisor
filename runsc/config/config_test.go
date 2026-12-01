@@ -28,11 +28,25 @@ import (
 func TestDeviceCgroupPolicy(t *testing.T) {
 	fs := flag.NewFlagSet("test", flag.ContinueOnError)
 	RegisterFlags(fs)
-	f := fs.Lookup("device-cgroup")
-	if f.DefValue != "enforce" {
-		t.Errorf("default device cgroup policy = %q, want enforce", f.DefValue)
+	defaults, err := NewFromFlags(fs)
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, value := range []string{"best-effort", "skip", "enforce"} {
+	if got := defaults.DeviceCgroup; got != DeviceCgroupDefault {
+		t.Errorf("implicit policy = %v, want default", got)
+	}
+	f := fs.Lookup("device-cgroup")
+	if f.DefValue != "default" {
+		t.Errorf("default device cgroup policy = %q, want default", f.DefValue)
+	}
+	defaults.AllowFlagOverride = true
+	if err := defaults.Override(fs, f.Name, "enforce", false /* force */); err != nil {
+		t.Fatal(err)
+	}
+	if got := defaults.DeviceCgroup; got != DeviceCgroupEnforce || !slices.Contains(defaults.ToFlags(), "--device-cgroup=enforce") {
+		t.Errorf("explicit override = %v, flags %v, want enforce", got, defaults.ToFlags())
+	}
+	for _, value := range []string{"default", "best-effort", "skip", "enforce"} {
 		if err := fs.Set(f.Name, value); err != nil {
 			t.Fatalf("setting --device-cgroup=%s: %v", value, err)
 		}

@@ -165,7 +165,7 @@ func RegisterFlags(flagSet *flag.FlagSet) {
 	flagSet.Bool("gvisor-marker-file", false, "enable the presence of the /proc/gvisor/kernel_is_gvisor file that can be used by applications to detect that gVisor is in use")
 	flagSet.String("override-procs", "", "comma-separated list of proc files to override with stubs (e.g. kallsyms)")
 
-	flagSet.Var(DeviceCgroupEnforce.Ptr(), "device-cgroup", "sandbox host device restrictions: enforce (default, abort if device cgroup setup fails), best-effort (warn if installation fails), or skip (omit device rules).")
+	flagSet.Var(DeviceCgroupDefault.Ptr(), "device-cgroup", "sandbox host device restrictions: enforce (abort on failure), best-effort (warn on failure), or skip (omit device rules). The default enforces except for BPF load permission denial in a rootless user namespace.")
 	flagSet.Bool("ignore-cgroups", false, "skip host cgroup setup for the sandbox and its containers, including device rules, regardless of --device-cgroup.")
 	flagSet.Var(UTSNamespacePolicyEnforce.Ptr(), "uts-namespace-policy", "how to handle a non-empty UTS namespace path in root container specs: enforce (default, reject joining an existing UTS namespace) or ignore (bypass check and use the sandbox's virtualized UTS namespace).")
 	flagSet.Var(inSandboxCgroupTypePtr(InSandboxCgroupV1), flagInSandboxCgroup, "cgroup setup to use inside the sandbox: v1 (default), v2.")

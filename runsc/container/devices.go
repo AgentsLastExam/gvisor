@@ -245,7 +245,7 @@ func allowDevices(conf *config.Config, policy config.DeviceCgroupPolicy, cg cgro
 		return err
 	}
 	if err := cg.AllowDevices(rules); err != nil {
-		if policy == config.DeviceCgroupBestEffort {
+		if policy == config.DeviceCgroupBestEffort || (policy == config.DeviceCgroupDefault && errors.Is(err, cgroup.ErrRootlessDeviceFilter)) {
 			log.Warningf("SECURITY: Could not apply sandbox device cgroup rules (--device-cgroup=%s): %v", policy, err)
 			return nil
 		}

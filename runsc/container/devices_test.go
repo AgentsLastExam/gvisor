@@ -327,6 +327,9 @@ func TestDeviceCgroupPolicy(t *testing.T) {
 		wantErr    error
 		wantRules  bool
 	}{
+		{"default-rootless-bpf", config.DeviceCgroupDefault, true, cgroup.ErrRootlessDeviceFilter, nil, true},
+		{"default-other-denial", config.DeviceCgroupDefault, true, unix.EPERM, unix.EPERM, true},
+		{"enforce-rootless-bpf", config.DeviceCgroupEnforce, true, cgroup.ErrRootlessDeviceFilter, unix.EPERM, true},
 		{"enforce", config.DeviceCgroupEnforce, false, nil, nil, true},
 		{"enforce-denied", config.DeviceCgroupEnforce, false, unix.EPERM, unix.EPERM, true},
 		{"rootless-enforce-denied", config.DeviceCgroupEnforce, true, unix.EPERM, unix.EPERM, true},
@@ -345,7 +348,7 @@ func TestDeviceCgroupPolicy(t *testing.T) {
 			if err := allowDevices(conf, tc.policy, cg, &specs.Spec{}); !errors.Is(err, tc.wantErr) {
 				t.Errorf("allowDevices: got %v, want %v", err, tc.wantErr)
 			}
-			wantWarning := tc.policy == config.DeviceCgroupSkip || (tc.policy == config.DeviceCgroupBestEffort && tc.installErr != nil)
+			wantWarning := tc.policy == config.DeviceCgroupSkip || (tc.wantErr == nil && tc.installErr != nil)
 			if got := strings.Contains(logs.String(), "SECURITY:"); got != wantWarning {
 				t.Errorf("security warning: got %t, want %t (logs: %q)", got, wantWarning, logs.String())
 			}
