@@ -178,6 +178,14 @@ type PacketBuffer struct {
 
 	tuple *tuple
 
+	// nftTuple, nftSNATDone and nftDNATDone are tuple, snatDone and dnatDone
+	// for nftables, which tracks connections and NATs them in tables of its
+	// own: it swaps them in for each of its hooks (SwapNFTablesState), so that
+	// iptables and nftables each find only their own on the packet.
+	nftTuple    *tuple
+	nftSNATDone bool
+	nftDNATDone bool
+
 	// onRelease is a function to be run when the packet buffer is no longer
 	// referenced (released back to the pool).
 	onRelease func() `state:"nosave"`
@@ -402,6 +410,8 @@ func (pk *PacketBuffer) Clone() *PacketBuffer {
 	newPk.NetworkProtocolNumber = pk.NetworkProtocolNumber
 	newPk.dnatDone = pk.dnatDone
 	newPk.snatDone = pk.snatDone
+	newPk.nftDNATDone = pk.nftDNATDone
+	newPk.nftSNATDone = pk.nftSNATDone
 	newPk.TransportProtocolNumber = pk.TransportProtocolNumber
 	newPk.PktType = pk.PktType
 	newPk.NICID = pk.NICID
@@ -410,6 +420,7 @@ func (pk *PacketBuffer) Clone() *PacketBuffer {
 	newPk.GROSegmentSize = pk.GROSegmentSize
 	newPk.NetworkPacketInfo = pk.NetworkPacketInfo
 	newPk.tuple = pk.tuple
+	newPk.nftTuple = pk.nftTuple
 	newPk.InitRefs()
 	return newPk
 }
@@ -452,6 +463,7 @@ func (pk *PacketBuffer) CloneToInbound() *PacketBuffer {
 	newPk.reserved = pk.AvailableHeaderBytes()
 	newPk.Mark = pk.Mark
 	newPk.tuple = pk.tuple
+	newPk.nftTuple = pk.nftTuple
 	return newPk
 }
 
@@ -486,10 +498,23 @@ func (pk *PacketBuffer) DeepCopyForForwarding(reservedHeaderBytes int) *PacketBu
 	}
 
 	newPk.tuple = pk.tuple
+	newPk.nftTuple = pk.nftTuple
 	newPk.Mark = pk.Mark
 	newPk.InputNICID = pk.InputNICID
 
 	return newPk
+}
+
+// SwapNFTablesState swaps the packet's connection tracking and NAT state for
+// iptables with its state for nftables. nftables calls it before and after it
+// evaluates a hook, so that each finds only its own connection and NAT on the
+// packet: a packet that iptables tracked and NATed, as once any of its tables
+// is set, is then tracked and NATed by nftables as well, instead of nftables
+// finding iptables' connection and panicking on its NAT.
+func (pk *PacketBuffer) SwapNFTablesState() {
+	pk.tuple, pk.nftTuple = pk.nftTuple, pk.tuple
+	pk.snatDone, pk.nftSNATDone = pk.nftSNATDone, pk.snatDone
+	pk.dnatDone, pk.nftDNATDone = pk.nftDNATDone, pk.dnatDone
 }
 
 // IsConnTrackConfigured returns whether connection tracking is configured for this packet.
