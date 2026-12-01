@@ -695,7 +695,11 @@ func (fd *regularFileFD) ConfigureMMap(ctx context.Context, opts *memmap.MMapOpt
 		}
 	}
 	opts.SentryOwnedContent = d.inode.fs.opts.forcePageCache
-	return vfs.GenericConfigureMMap(&fd.vfsfd, d, opts)
+	// The inode, not the dentry, is the Mappable: a file has one inode under
+	// all its names (hard links), and futexes in a shared mapping are keyed by
+	// its Mappable, so a process that maps a file under one name must wake one
+	// that waits on it under another.
+	return vfs.GenericConfigureMMap(&fd.vfsfd, d.inode, opts)
 }
 
 func (fs *filesystem) mayCachePagesInMemoryFile() bool {
@@ -703,64 +707,64 @@ func (fs *filesystem) mayCachePagesInMemoryFile() bool {
 }
 
 // AddMapping implements memmap.Mappable.AddMapping.
-func (d *dentry) AddMapping(ctx context.Context, ms memmap.MappingSpace, ar hostarch.AddrRange, offset uint64, writable bool) error {
+func (i *inode) AddMapping(ctx context.Context, ms memmap.MappingSpace, ar hostarch.AddrRange, offset uint64, writable bool) error {
 	// Do this unconditionally since whether we have a host FD can change
 	// across save/restore.
-	d.inode.mmapFile.AddMapping(ar, offset)
-	d.inode.mapsMu.Lock()
-	defer d.inode.mapsMu.Unlock()
-	mapped := d.inode.mappings.AddMapping(ms, ar, offset, writable)
-	if d.inode.fs.mayCachePagesInMemoryFile() {
-		// d.Evict() will refuse to evict memory-mapped pages, so tell the
+	i.mmapFile.AddMapping(ar, offset)
+	i.mapsMu.Lock()
+	defer i.mapsMu.Unlock()
+	mapped := i.mappings.AddMapping(ms, ar, offset, writable)
+	if i.fs.mayCachePagesInMemoryFile() {
+		// i.Evict() will refuse to evict memory-mapped pages, so tell the
 		// MemoryFile to not bother trying.
-		mf := d.inode.fs.mf
+		mf := i.fs.mf
 		for _, r := range mapped {
-			mf.MarkUnevictable(d.inode, pgalloc.EvictableRange{Start: r.Start, End: r.End})
+			mf.MarkUnevictable(i, pgalloc.EvictableRange{Start: r.Start, End: r.End})
 		}
 	}
 	return nil
 }
 
 // RemoveMapping implements memmap.Mappable.RemoveMapping.
-func (d *dentry) RemoveMapping(ctx context.Context, ms memmap.MappingSpace, ar hostarch.AddrRange, offset uint64, writable bool) {
-	d.inode.mmapFile.RemoveMapping(ar, offset)
-	d.inode.mapsMu.Lock()
-	defer d.inode.mapsMu.Unlock()
-	unmapped := d.inode.mappings.RemoveMapping(ms, ar, offset, writable)
-	if d.inode.fs.mayCachePagesInMemoryFile() {
+func (i *inode) RemoveMapping(ctx context.Context, ms memmap.MappingSpace, ar hostarch.AddrRange, offset uint64, writable bool) {
+	i.mmapFile.RemoveMapping(ar, offset)
+	i.mapsMu.Lock()
+	defer i.mapsMu.Unlock()
+	unmapped := i.mappings.RemoveMapping(ms, ar, offset, writable)
+	if i.fs.mayCachePagesInMemoryFile() {
 		// Pages that are no longer referenced by any application memory
 		// mappings are now considered unused; allow MemoryFile to evict them
 		// when necessary.
-		mf := d.inode.fs.mf
-		d.inode.dataMu.Lock()
-		defer d.inode.dataMu.Unlock()
+		mf := i.fs.mf
+		i.dataMu.Lock()
+		defer i.dataMu.Unlock()
 		for _, r := range unmapped {
 			// Since these pages are no longer mapped, they are no longer
 			// concurrently dirtyable by a writable memory mapping.
-			d.inode.dirty.AllowClean(r)
-			mf.MarkEvictable(d.inode, pgalloc.EvictableRange{Start: r.Start, End: r.End})
+			i.dirty.AllowClean(r)
+			mf.MarkEvictable(i, pgalloc.EvictableRange{Start: r.Start, End: r.End})
 		}
 	}
 }
 
 // CopyMapping implements memmap.Mappable.CopyMapping.
-func (d *dentry) CopyMapping(ctx context.Context, ms memmap.MappingSpace, srcAR, dstAR hostarch.AddrRange, offset uint64, writable bool) error {
-	return d.AddMapping(ctx, ms, dstAR, offset, writable)
+func (i *inode) CopyMapping(ctx context.Context, ms memmap.MappingSpace, srcAR, dstAR hostarch.AddrRange, offset uint64, writable bool) error {
+	return i.AddMapping(ctx, ms, dstAR, offset, writable)
 }
 
 // Translate implements memmap.Mappable.Translate.
-func (d *dentry) Translate(ctx context.Context, required, optional memmap.MappableRange, at hostarch.AccessType) ([]memmap.Translation, error) {
-	d.inode.handleMu.RLock()
-	defer d.inode.handleMu.RUnlock()
-	if d.inode.mmapFD.RacyLoad() >= 0 && !d.inode.fs.opts.forcePageCache {
+func (i *inode) Translate(ctx context.Context, required, optional memmap.MappableRange, at hostarch.AccessType) ([]memmap.Translation, error) {
+	i.handleMu.RLock()
+	defer i.handleMu.RUnlock()
+	if i.mmapFD.RacyLoad() >= 0 && !i.fs.opts.forcePageCache {
 		mr := optional
-		if d.inode.fs.opts.limitHostFDTranslation {
+		if i.fs.opts.limitHostFDTranslation {
 			mr = maxFillRange(required, optional)
 		}
 		return []memmap.Translation{
 			{
 				Source: mr,
-				File:   &d.inode.mmapFile,
+				File:   &i.mmapFile,
 				Offset: mr.Start,
 				Perms:  hostarch.AnyAccess,
 			},
@@ -768,12 +772,12 @@ func (d *dentry) Translate(ctx context.Context, required, optional memmap.Mappab
 	}
 
 	memCgID := pgalloc.MemoryCgroupIDFromContext(ctx)
-	d.inode.dataMu.Lock()
-	defer d.inode.dataMu.Unlock()
+	i.dataMu.Lock()
+	defer i.dataMu.Unlock()
 
-	// Constrain translations to d.inode.size (rounded up) to prevent translation to
+	// Constrain translations to i.size (rounded up) to prevent translation to
 	// pages that may be concurrently truncated.
-	pgend, _ := hostarch.PageRoundUp(d.inode.size.Load())
+	pgend, _ := hostarch.PageRoundUp(i.size.Load())
 	var beyondEOF bool
 	if required.End > pgend {
 		if required.Start >= pgend {
@@ -786,9 +790,9 @@ func (d *dentry) Translate(ctx context.Context, required, optional memmap.Mappab
 		optional.End = pgend
 	}
 
-	mf := d.inode.fs.mf
-	h := d.inode.readHandle()
-	_, cerr := d.inode.cache.Fill(ctx, required, maxFillRange(required, optional), d.inode.size.Load(), mf, pgalloc.AllocOpts{
+	mf := i.fs.mf
+	h := i.readHandle()
+	_, cerr := i.cache.Fill(ctx, required, maxFillRange(required, optional), i.size.Load(), mf, pgalloc.AllocOpts{
 		Kind:    usage.PageCache,
 		MemCgID: memCgID,
 		Mode:    pgalloc.AllocateAndWritePopulate,
@@ -796,7 +800,7 @@ func (d *dentry) Translate(ctx context.Context, required, optional memmap.Mappab
 
 	var ts []memmap.Translation
 	var translatedEnd uint64
-	for seg := d.inode.cache.FindSegment(required.Start); seg.Ok() && seg.Start() < required.End; seg, _ = seg.NextNonEmpty() {
+	for seg := i.cache.FindSegment(required.Start); seg.Ok() && seg.Start() < required.End; seg, _ = seg.NextNonEmpty() {
 		segMR := seg.Range().Intersect(optional)
 		// TODO(jamieliu): Make Translations writable even if writability is
 		// not required if already kept-dirty by another writable translation.
@@ -804,7 +808,7 @@ func (d *dentry) Translate(ctx context.Context, required, optional memmap.Mappab
 		if at.Write {
 			// From this point forward, this memory can be dirtied through the
 			// mapping at any time.
-			d.inode.dirty.KeepDirty(segMR)
+			i.dirty.KeepDirty(segMR)
 			perms.Write = true
 		}
 		ts = append(ts, memmap.Translation{
@@ -844,31 +848,31 @@ func maxFillRange(required, optional memmap.MappableRange) memmap.MappableRange 
 }
 
 // InvalidateUnsavable implements memmap.Mappable.InvalidateUnsavable.
-func (d *dentry) InvalidateUnsavable(ctx context.Context) error {
+func (i *inode) InvalidateUnsavable(ctx context.Context) error {
 	// Whether we have a host fd (and consequently what memmap.File is
 	// mapped) can change across save/restore, so invalidate all translations
 	// unconditionally.
-	d.inode.mapsMu.Lock()
-	defer d.inode.mapsMu.Unlock()
-	d.inode.mappings.InvalidateAll(memmap.InvalidateOpts{})
+	i.mapsMu.Lock()
+	defer i.mapsMu.Unlock()
+	i.mappings.InvalidateAll(memmap.InvalidateOpts{})
 
 	// Write the cache's contents back to the remote file so that if we have a
 	// host fd after restore, the remote file's contents are coherent.
-	mf := d.inode.fs.mf
-	d.inode.handleMu.RLock()
-	defer d.inode.handleMu.RUnlock()
-	h := d.inode.writeHandle()
-	d.inode.dataMu.Lock()
-	defer d.inode.dataMu.Unlock()
-	if err := fsutil.SyncDirtyAll(ctx, &d.inode.cache, &d.inode.dirty, d.inode.size.Load(), mf, h.writeFromBlocksAt); err != nil {
+	mf := i.fs.mf
+	i.handleMu.RLock()
+	defer i.handleMu.RUnlock()
+	h := i.writeHandle()
+	i.dataMu.Lock()
+	defer i.dataMu.Unlock()
+	if err := fsutil.SyncDirtyAll(ctx, &i.cache, &i.dirty, i.size.Load(), mf, h.writeFromBlocksAt); err != nil {
 		return err
 	}
 
 	// Discard the cache so that it's not stored in saved state. This is safe
 	// because per InvalidateUnsavable invariants, no new translations can have
 	// been returned after we invalidated all existing translations above.
-	d.inode.cache.DropAll(mf)
-	d.inode.dirty.RemoveAllAndAccount()
+	i.cache.DropAll(mf)
+	i.dirty.RemoveAllAndAccount()
 
 	return nil
 }

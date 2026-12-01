@@ -352,7 +352,7 @@ type filesystemOptions struct {
 	forcePageCache bool
 
 	// If limitHostFDTranslation is true, apply maxFillRange() constraints to
-	// host FD mappings returned by dentry.(memmap.Mappable).Translate(). This
+	// host FD mappings returned by inode.(memmap.Mappable).Translate(). This
 	// makes memory accounting behavior more consistent between cases where
 	// host FDs are / are not available, but may increase the frequency of
 	// sentry-handled page faults on files for which a host FD is available.
@@ -953,10 +953,13 @@ func inoKeyFromUnixStatx(stat *unix.Statx_t) inoKey {
 	}
 }
 
-// inode represents a filesystem object.
+// inode represents a filesystem object. A regular file's inode implements
+// memmap.Mappable.
 //
 // +stateify savable
 type inode struct {
+	memmap.MappableNoHugepages
+
 	// fs is the owning filesystem. fs is immutable.
 	fs *filesystem
 
@@ -1218,8 +1221,6 @@ func (i *inode) destroy(ctx context.Context, d *dentry) {
 //
 // +stateify savable
 type dentry struct {
-	memmap.MappableNoHugepages
-
 	vfsd vfs.Dentry
 
 	// refs is the reference count. Each dentry holds a reference on its
@@ -2623,8 +2624,8 @@ func (d *dentry) ensureSharedHandle(ctx context.Context, read, write, trunc bool
 	if invalidateTranslations {
 		// Invalidate application mappings that may be using an old FD; they
 		// will be replaced with mappings using the new FD after future calls
-		// to d.Translate(). This requires holding d.inode.mapsMu, which precedes
-		// d.inode.handleMu in the lock order.
+		// to d.inode.Translate(). This requires holding d.inode.mapsMu, which
+		// precedes d.inode.handleMu in the lock order.
 		d.inode.mapsMu.Lock()
 		d.inode.mappings.InvalidateAll(memmap.InvalidateOpts{})
 		d.inode.mapsMu.Unlock()
