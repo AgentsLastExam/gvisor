@@ -1,0 +1,101 @@
+name: orbit-release
+
+# Every week, rebase Orbit's commits (branch orbit) onto gVisor's newest release with
+# tools/orbit/rebase.sh, unless an issue for that release is open, and open one: with the
+# rebased commits as a bundle in this run's artifact when they build and pass, else naming
+# the commits that do not apply or what fails. It pushes nothing.
+
+on:
+  schedule:
+    - cron: '23 5 * * 2'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  rebase:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Find gVisor's newest release and any open issue for it
+        id: release
+        run: |
+          release=$(git ls-remote --tags --refs https://github.com/google/gvisor.git 'release-*' \
+            | sed 's#.*refs/tags/##' | grep -E '^release-[0-9]{8}\.[0-9]+$' | sort -V | tail -1)
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+          export PREFIX="gVisor $release:"
+          open=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --limit 200 \
+            --json title --jq '.[] | select(.title | startswith(env.PREFIX)) | .title')
+          echo "open=${open:+true}" >> "$GITHUB_OUTPUT"
+
+      - name: Free disk space
+        if: steps.release.outputs.open == ''
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: steps.release.outputs.open == ''
+        with:
+          fetch-depth: 0
+
+      - name: Rebase onto gVisor's newest release
+        id: rebase
+        if: steps.release.outputs.open == ''
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          status=0
+          tools/orbit/rebase.sh "$RUNNER_TEMP/work" || status=$?
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          [[ -e $RUNNER_TEMP/work/summary.md ]] || exit "$status"
+          echo 'summary=true' >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: steps.rebase.outputs.summary == 'true' && steps.rebase.outputs.status == '0'
+        with:
+          name: ${{ steps.release.outputs.release }}
+          path: |
+            ${{ runner.temp }}/work/orbit.bundle
+            ${{ runner.temp }}/work/summary.md
+            ${{ runner.temp }}/work/range-diff.txt
+
+      - name: Open an issue
+        if: steps.rebase.outputs.summary == 'true'
+        env:
+          RELEASE: ${{ steps.release.outputs.release }}
+          STATUS: ${{ steps.rebase.outputs.status }}
+        run: |
+          work=$RUNNER_TEMP/work
+          case $STATUS in
+            0) title="gVisor $RELEASE: Orbit's commits rebased" ;;
+            3) title="gVisor $RELEASE: Orbit's commits do not apply" ;;
+            *) title="gVisor $RELEASE: Orbit's commits rebase but fail" ;;
+          esac
+          {
+            cat "$work/summary.md"
+            if [[ $STATUS == 0 ]]; then
+              echo
+              echo "Range-diff of the old commits and the rebased ones (the whole of it is in"
+              echo "the run's artifact):"
+              echo
+              echo '````'
+              head -c 50000 "$work/range-diff.txt"
+              echo '````'
+              echo
+              echo "To adopt them, in a clone of the fork:"
+              echo
+              echo '```bash'
+              echo "gh run download $GITHUB_RUN_ID --repo $GITHUB_REPOSITORY --name $RELEASE"
+              echo "git fetch https://github.com/google/gvisor.git tag $RELEASE"
+              echo "git fetch orbit.bundle HEAD   # review FETCH_HEAD against $RELEASE"
+              echo "git push --force-with-lease origin FETCH_HEAD:refs/heads/orbit"
+              echo "git tag $RELEASE-orbit.1 FETCH_HEAD && git push origin $RELEASE-orbit.1"
+              echo '```'
+              echo
+              echo "Then close this issue and move Orbit's pin (its images/runtimes/gvisor/README.md)."
+            fi
+          } > "$work/body.md"
+          gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body-file "$work/body.md"
