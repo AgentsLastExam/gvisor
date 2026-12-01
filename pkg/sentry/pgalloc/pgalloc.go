@@ -215,6 +215,13 @@ type MemoryFile struct {
 	// file is the backing file. The file pointer is immutable.
 	file *os.File
 
+	// reserved has a bit set for each reserveBlockSize-aligned block of a
+	// disk-backed file that holds disk space: a block that reserve()
+	// committed and that no decommit has touched since. reservedMu protects
+	// it and serializes reserve().
+	reservedMu sync.Mutex
+	reserved   []uint64
+
 	// chunks holds metadata for each usable chunk in the backing file.
 	//
 	// chunks is at the end of MemoryFile in hopes of placing it on a relatively
@@ -645,6 +652,17 @@ func (f *MemoryFile) Allocate(length uint64, opts AllocOpts) (memmap.FileRange, 
 	fr, err := f.findAllocatableAndMarkUsed(&alloc)
 	if err != nil {
 		return fr, err
+	}
+
+	// The pages of a file on disk take disk space as they are allocated, so
+	// that a write the host's filesystem has no room for fails here, with
+	// ENOSPC, rather than when the host writes the page back and drops it, as
+	// a FUSE filesystem does on a write through a shared mapping.
+	if f.opts.DiskBackedFile {
+		if err := f.reserve(fr); err != nil {
+			f.DecRef(fr)
+			return memmap.FileRange{}, err
+		}
 	}
 
 	var dsts safemem.BlockSeq
@@ -1153,11 +1171,53 @@ func (f *MemoryFile) decommitFile(fr memmap.FileRange) error {
 	// "After a successful call, subsequent reads from this range will
 	// return zeroes. The FALLOC_FL_PUNCH_HOLE flag must be ORed with
 	// FALLOC_FL_KEEP_SIZE in mode ..." - fallocate(2)
-	return unix.Fallocate(
+	err := unix.Fallocate(
 		int(f.file.Fd()),
 		unix.FALLOC_FL_PUNCH_HOLE|unix.FALLOC_FL_KEEP_SIZE,
 		int64(fr.Start),
 		int64(fr.Length()))
+	// Before the pages can be allocated again, the blocks they are in no
+	// longer count as reserved.
+	f.reservedMu.Lock()
+	for b := fr.Start / reserveBlockSize; b*reserveBlockSize < fr.End && b/64 < uint64(len(f.reserved)); b++ {
+		f.reserved[b/64] &^= 1 << (b % 64)
+	}
+	f.reservedMu.Unlock()
+	return err
+}
+
+// reserveBlockSize is the granularity in which reserve() commits a disk-backed
+// file: one fallocate(2) for the first page allocated in each block, and at
+// most one block per region in use that is not all used.
+const reserveBlockSize = 4 << 20
+
+// reserve commits every block of the file that fr touches and that is not
+// reserved yet, or only fr's part of a block that does not fit whole. A
+// filesystem without fallocate(2) leaves the pages uncommitted, as before.
+func (f *MemoryFile) reserve(fr memmap.FileRange) error {
+	f.reservedMu.Lock()
+	defer f.reservedMu.Unlock()
+	for b := fr.Start / reserveBlockSize; b*reserveBlockSize < fr.End; b++ {
+		for b/64 >= uint64(len(f.reserved)) {
+			f.reserved = append(f.reserved, 0)
+		}
+		if f.reserved[b/64]&(1<<(b%64)) != 0 {
+			continue
+		}
+		block := memmap.FileRange{Start: b * reserveBlockSize, End: (b + 1) * reserveBlockSize}
+		err := f.commitFile(block)
+		if err == nil {
+			f.reserved[b/64] |= 1 << (b % 64)
+			continue
+		}
+		if err == unix.EOPNOTSUPP {
+			return nil
+		}
+		if err := f.commitFile(block.Intersect(fr)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // manuallyZero zeroes the pages in fr through f's mappings. It returns false if
