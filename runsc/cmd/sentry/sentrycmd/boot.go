@@ -113,6 +113,10 @@ type Boot struct {
 	// overlayfs mount for certain gofer mounts.
 	goferFilestoreFDs sandboxsetup.IntFlags
 
+	// memoryCgroupFDs are FDs to memory.current, memory.stat and memory.max of
+	// the host cgroup that limits the sandbox's memory.
+	memoryCgroupFDs sandboxsetup.IntFlags
+
 	// goferMountConfs contains information about how the gofer mounts have been
 	// configured, in the order that [specutils.MountConfs] takes them.
 	goferMountConfs specutils.GoferMountConfFlags
@@ -296,6 +300,7 @@ func (b *Boot) SetFlags(f *flag.FlagSet) {
 	f.Var(&b.stdioFDs, "stdio-fds", "list of FDs containing sandbox stdin, stdout, and stderr in that order")
 	f.Var(&b.passFDs, "pass-fd", "mapping of host to guest FDs. They must be in M:N format. M is the host and N the guest descriptor.")
 	f.IntVar(&b.execFD, "exec-fd", -1, "host file descriptor used for program execution.")
+	f.Var(&b.memoryCgroupFDs, "memory-cgroup-fds", "FDs to memory.current, memory.stat and memory.max of the host cgroup that limits the sandbox's memory.")
 	f.Var(&b.goferFilestoreFDs, "gofer-filestore-fds", "FDs to the regular files that will back the overlayfs or tmpfs mount if a gofer mount is to be overlaid.")
 	f.Var(&b.goferMountConfs, "gofer-mount-confs", "information about how the gofer mounts have been configured.")
 	f.IntVar(&b.userLogFD, "user-log-fd", 0, "file descriptor to write user logs to. 0 means no logging.")
@@ -725,6 +730,7 @@ func (b *Boot) Execute(_ context.Context, f *flag.FlagSet, args ...any) subcomma
 		ExecFD:              b.execFD,
 		ProcSelfFD:          procSelfFD,
 		GoferFilestoreFDs:   b.goferFilestoreFDs.GetArray(),
+		MemoryCgroupFDs:     b.memoryCgroupFDs.GetArray(),
 		GoferMountConfs:     b.goferMountConfs.GetArray(),
 		NumCPU:              b.cpuNum,
 		LifecycleNumCPU:     b.lifecycleCPUNum,

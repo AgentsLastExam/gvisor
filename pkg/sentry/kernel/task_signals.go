@@ -27,6 +27,7 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/arch"
 	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 	ucspb "gvisor.dev/gvisor/pkg/sentry/kernel/uncaught_signal_go_proto"
+	"gvisor.dev/gvisor/pkg/sentry/pgalloc"
 	"gvisor.dev/gvisor/pkg/waiter"
 )
 
@@ -281,7 +282,13 @@ func (t *Task) deliverSignal(info *linux.SignalInfo, act linux.SigAction) taskRu
 		// Linux filters a restart_syscall that follows a handled signal, so a
 		// handler abandons a checkpoint-armed bypass.
 		t.bypassSeccompRestartSyscall = false
-		if err := t.deliverSignalToHandler(info, act); err != nil {
+		err := t.deliverSignalToHandler(info, act)
+		for err == pgalloc.ErrMemoryLimit && t.waitForOOMKill() && !t.Killed() {
+			// The signal frame's stack page was refused at the memory
+			// limit: try again once the OOM killer has freed memory.
+			err = t.deliverSignalToHandler(info, act)
+		}
+		if err != nil {
 			// This is not a warning, it can occur during normal operation.
 			t.Debugf("Failed to deliver signal %+v to user handler: %v", info, err)
 

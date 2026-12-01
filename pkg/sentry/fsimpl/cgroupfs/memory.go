@@ -88,6 +88,7 @@ func (c *memoryController) AddControlFiles(ctx context.Context, creds *auth.Cred
 	contents["memory.soft_limit_in_bytes"] = c.fs.newStubControllerFile(ctx, creds, &c.softLimitBytes, true)
 	contents["memory.move_charge_at_immigrate"] = c.fs.newStubControllerFile(ctx, creds, &c.moveChargeAtImmigrate, true)
 	contents["memory.pressure_level"] = c.fs.newStaticControllerFile(ctx, creds, linux.FileMode(0644), fmt.Sprintf("%d\n", c.pressureLevel))
+	contents["memory.oom_control"] = c.fs.newControllerFile(ctx, creds, &memoryOOMControlData{memCg: &memoryCgroup{cg}}, true)
 }
 
 // Enter implements controller.Enter.
@@ -156,5 +157,23 @@ func (d *memoryUsageInBytesData) Generate(ctx context.Context, buf *bytes.Buffer
 	d.memCg.collectMemCgIDs(memCgIDs)
 	totalBytes := getUsage(k, memCgIDs)
 	fmt.Fprintf(buf, "%d\n", totalBytes)
+	return nil
+}
+
+// memoryOOMControlData implements vfs.DynamicBytesSource for memory.oom_control.
+// As in Linux, oom_kill counts the processes of the cgroup and its descendants
+// that the kernel's OOM killer ended; the OOM killer cannot be disabled.
+//
+// +stateify savable
+type memoryOOMControlData struct {
+	memCg *memoryCgroup
+}
+
+// Generate implements vfs.DynamicBytesSource.Generate.
+func (d *memoryOOMControlData) Generate(ctx context.Context, buf *bytes.Buffer) error {
+	k := kernel.KernelFromContext(ctx)
+	memCgIDs := make(map[uint32]struct{})
+	d.memCg.collectMemCgIDs(memCgIDs)
+	fmt.Fprintf(buf, "oom_kill_disable 0\nunder_oom 0\noom_kill %d\n", k.OOMKills(memCgIDs))
 	return nil
 }
