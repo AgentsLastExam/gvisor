@@ -641,9 +641,10 @@ type NVOS32AllocOsDesc struct {
 	Pad1           [4]byte
 }
 
-// Flags in NVOS32AllocSize.Flags:
+// Flags in NVOS32AllocSize.Flags and NV_MEMORY_ALLOCATION_PARAMS.Flags:
 const (
-	NVOS32_ALLOC_FLAGS_VIRTUAL = 0x00080000
+	NVOS32_ALLOC_FLAGS_FIXED_ADDRESS_ALLOCATE = 0x00000010
+	NVOS32_ALLOC_FLAGS_VIRTUAL                = 0x00080000
 )
 
 // Bitfields in NVOS32AllocSize.Attr:

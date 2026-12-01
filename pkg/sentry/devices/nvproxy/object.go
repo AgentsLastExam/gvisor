@@ -62,13 +62,14 @@ func (o *object) Object() *object {
 // objAdd records the allocation of a driver object with class c and handle h,
 // in the given client, represented by oi. Each non-zero handle in parentH and
 // deps is a dependency of the created object, such that the freeing of any of
-// those objects also results in the freeing of the recorded object.
+// those objects also results in the freeing of the recorded object. It returns
+// false, recording nothing, if h is invalid.
 //
 // Precondition: client.objsMu must be locked.
-func (nvp *nvproxy) objAdd(ctx context.Context, client *rootClient, h nvgpu.Handle, c nvgpu.ClassID, oi objectImpl, parentH nvgpu.Handle, deps ...nvgpu.Handle) {
+func (nvp *nvproxy) objAdd(ctx context.Context, client *rootClient, h nvgpu.Handle, c nvgpu.ClassID, oi objectImpl, parentH nvgpu.Handle, deps ...nvgpu.Handle) bool {
 	if h.Val == nvgpu.NV01_NULL_OBJECT {
 		log.Traceback("nvproxy: new object (class %v) has invalid handle %v", c, h)
-		return
+		return false
 	}
 
 	o := oi.Object()
@@ -78,8 +79,17 @@ func (nvp *nvproxy) objAdd(ctx context.Context, client *rootClient, h nvgpu.Hand
 	o.handle = h
 	o.parent = parentH
 	o.impl = oi
-	if _, ok := client.resources[h]; ok {
+	if old, ok := client.resources[h]; ok {
 		ctx.Warningf("nvproxy: handle %v:%v already in use", client.handle, h)
+		// The driver reused h, so the object tracked under it no longer
+		// exists, nor do the objects that depended on it: release the GPU
+		// memory they charged (vidmem.go), and stop the freeing of the old
+		// object's former dependencies from freeing it again, which would
+		// untrack o.
+		nvp.vidmemForgetFreedLocked(ctx, old)
+		for dep := range old.deps {
+			delete(dep.rdeps, old)
+		}
 	}
 	client.resources[h] = o
 
@@ -106,6 +116,7 @@ func (nvp *nvproxy) objAdd(ctx context.Context, client *rootClient, h nvgpu.Hand
 	if ctx.IsLogging(log.Debug) {
 		ctx.Debugf("nvproxy: added object %v:%v (class %v) with parent %v, dependencies %v", client.handle, h, c, parentH, deps)
 	}
+	return true
 }
 
 // objAddDep records a dependency between the existing object with handle h1 on
@@ -157,8 +168,16 @@ func (nvp *nvproxy) objDup(ctx context.Context, clientDst, clientSrc *rootClient
 	if oSrc == nil {
 		return
 	}
-	oDst := &miscObject{}
-	nvp.objAdd(ctx, clientDst, dstH, oSrc.class, oDst, parentDstH)
+	var oDst objectImpl = &miscObject{}
+	// A duplicate of charged device memory keeps it allocated, and so holds
+	// the charge too (vidmem.go).
+	charge := vidmemChargeOf(oSrc.impl)
+	if charge != nil {
+		oDst = &vidmemRef{charge: charge}
+	}
+	if nvp.objAdd(ctx, clientDst, dstH, oSrc.class, oDst, parentDstH) && charge != nil {
+		nvp.vidmemIncRef(charge)
+	}
 }
 
 // getClientWithLock returns the rootClient with the given handle.

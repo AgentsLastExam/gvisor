@@ -60,6 +60,14 @@ type frontendFDMemmapFile struct {
 	nvp     *nvproxy
 	clients map[*rootClient]struct{}
 
+	// vidmemExports holds, by export slot, the GPU memory charges of objects
+	// exported to this file (vidmem.go). It is protected by nvproxy.vidmemMu.
+	vidmemExports map[uint32]vidmemExport
+	// vidmemCtl is the file of the ctl_fd that this file was registered with
+	// under a GPU memory limit, which it holds (vidmem.go), or nil. It is set
+	// by NV_ESC_REGISTER_FD and used by Close.
+	vidmemCtl *frontendFDMemmapFile
+
 	hostFD int32 // immutable after SetFD
 
 	// mmapMu protects the following fields.
@@ -104,6 +112,15 @@ func (mf *frontendFDMemmapFile) Close() error {
 		}
 	}
 	mf.clients = nil
+	// rm_cleanup_file_private() also frees the objects exported to the file,
+	// and then drops the file that NV_ESC_REGISTER_FD made this one hold.
+	if mf.nvp.vidmemLimit != 0 {
+		mf.nvp.vidmemReleaseExports(ctx, mf)
+	}
+	if ctl := mf.vidmemCtl; ctl != nil {
+		mf.vidmemCtl = nil
+		ctl.DecRef(vidmemHoldRange)
+	}
 	return errors.Join(munmapErr, closeErr)
 }
 

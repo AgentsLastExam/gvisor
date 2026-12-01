@@ -22,6 +22,7 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/fsutil"
 	"gvisor.dev/gvisor/pkg/sentry/memmap"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
+	"gvisor.dev/gvisor/pkg/sync"
 )
 
 // ConfigureMMap implements vfs.FileDescriptionImpl.ConfigureMMap.
@@ -50,6 +51,39 @@ func (fd *uvmFD) Translate(ctx context.Context, required, optional memmap.Mappab
 // +stateify savable
 type uvmFDMemmapFile struct {
 	fsutil.MmapPreciseFile
+
+	// nvp and the following fields are used by the GPU memory limit; see
+	// vidmem_uvm.go. vidmemOpMu serializes the ioctls that change vidmem,
+	// which is protected by nvp.vidmemMu.
+	nvp        *nvproxy
+	vidmemOpMu sync.Mutex `state:"nosave"`
+	vidmem     vidmemUVM
+
+	// vidmemCloseMu serializes MappableRelease and DecRef under a GPU memory
+	// limit, and protects the following fields. vidmemClosed is true once the
+	// host file is closed. vidmemHeld is the VA space file that this file
+	// holds as a UVM MM file, or nil.
+	vidmemCloseMu sync.Mutex `state:"nosave"`
+	vidmemClosed  bool
+	vidmemHeld    *uvmFDMemmapFile
+}
+
+// MappableRelease implements fsutil.MmapFile.MappableRelease.
+func (mf *uvmFDMemmapFile) MappableRelease() {
+	if !mf.vidmemTracked() {
+		mf.MmapPreciseFile.MappableRelease()
+		return
+	}
+	mf.vidmemUnref(mf.MmapPreciseFile.MappableRelease)
+}
+
+// DecRef implements memmap.File.DecRef.
+func (mf *uvmFDMemmapFile) DecRef(fr memmap.FileRange) {
+	if !mf.vidmemTracked() {
+		mf.MmapPreciseFile.DecRef(fr)
+		return
+	}
+	mf.vidmemUnref(func() { mf.MmapPreciseFile.DecRef(fr) })
 }
 
 // MapInternal implements memmap.File.MapInternal.

@@ -292,6 +292,16 @@ type NV_MEMORY_ALLOCATION_PARAMS struct {
 	Tag           uint32
 }
 
+// GetSize returns the size of the allocation in bytes.
+func (p *NV_MEMORY_ALLOCATION_PARAMS) GetSize() uint64 {
+	return p.Size
+}
+
+// GetFlags returns the allocation's NVOS32_ALLOC_FLAGS_*.
+func (p *NV_MEMORY_ALLOCATION_PARAMS) GetFlags() uint32 {
+	return p.Flags
+}
+
 // NV_MEMORY_ALLOCATION_PARAMS_V545 is the updated version of
 // NV_MEMORY_ALLOCATION_PARAMS since 545.23.06.
 //
@@ -744,6 +754,12 @@ type NV00F8_ALLOCATION_PARAMETERS struct {
 	AllocFlags uint32
 	_          uint32
 	Map        nv00f8Map
+}
+
+// GetHVidMem returns the handle of the physical memory that the fabric
+// object maps, or NV01_NULL_OBJECT.
+func (p *NV00F8_ALLOCATION_PARAMETERS) GetHVidMem() Handle {
+	return p.Map.hVidMem
 }
 
 // NV00FB_ALLOCATION_PARAMETERS is the alloc param type for
