@@ -441,6 +441,12 @@ type Config struct {
 	// Its limit applies to the sandbox without runsc creating or joining a cgroup.
 	EnclosingMemoryCgroup string `flag:"enclosing-memory-cgroup"`
 
+	// SharedMount is PATH=UID:GID: the bind mount at PATH is a directory other machines
+	// share, such as one on a network file system that lets the sandbox's host account own
+	// files only. It is revalidated on every access, every file in it belongs to UID and GID
+	// in the sandbox, and no file's owner on the host is ever changed.
+	SharedMount string `flag:"shared-mount"`
+
 	// TPUProxy enables support for TPUs.
 	TPUProxy bool `flag:"tpuproxy"`
 

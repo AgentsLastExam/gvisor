@@ -93,6 +93,7 @@ const (
 	moptDisableFifoOpen          = "disable_fifo_open"
 	moptCharDevicePolicy         = "char_device_policy"
 	moptVirtualInodeNumbers      = "virtual_inode_numbers"
+	moptSharedOwner              = "shared_owner"
 
 	// Directfs options.
 	moptDirectfs = "directfs"
@@ -345,6 +346,14 @@ type filesystemOptions struct {
 	// host FDs are / are not available, but may increase the frequency of
 	// sentry-handled page faults on files for which a host FD is available.
 	limitHostFDTranslation bool
+
+	// If shared is true, the filesystem is a directory that other machines share, such as
+	// one on a network file system, which may let its account own files only: every file
+	// in it belongs to sharedUID and sharedGID in the sandbox, files are created without
+	// changing their owner on the host, and changing an owner does nothing.
+	shared    bool
+	sharedUID uint32
+	sharedGID uint32
 
 	// If overlayfsStaleRead is true, O_RDONLY host FDs provided by the remote
 	// filesystem may not be coherent with writable host FDs opened later, so
@@ -627,6 +636,14 @@ func (fstype FilesystemType) GetFilesystem(ctx context.Context, vfsObj *vfs.Virt
 	if _, ok := mopts[moptLimitHostFDTranslation]; ok {
 		delete(mopts, moptLimitHostFDTranslation)
 		fsopts.limitHostFDTranslation = true
+	}
+	if owner, ok := mopts[moptSharedOwner]; ok {
+		delete(mopts, moptSharedOwner)
+		if n, err := fmt.Sscanf(owner, "%d:%d", &fsopts.sharedUID, &fsopts.sharedGID); err != nil || n != 2 {
+			ctx.Warningf("gofer.FilesystemType.GetFilesystem: invalid owner: %s=%s", moptSharedOwner, owner)
+			return nil, nil, linuxerr.EINVAL
+		}
+		fsopts.shared = true
 	}
 	if _, ok := mopts[moptOverlayfsStaleRead]; ok {
 		delete(mopts, moptOverlayfsStaleRead)
@@ -1506,6 +1523,31 @@ func (d *dentry) statTo(stat *linux.Statx) {
 	stat.RdevMinor = d.inode.rdevMinor
 }
 
+// ownerUID returns the owner a file whose host owner is uid has in the sandbox.
+func (fs *filesystem) ownerUID(uid uint32) uint32 {
+	if fs.opts.shared {
+		return fs.opts.sharedUID
+	}
+	return uid
+}
+
+// ownerGID returns the group a file whose host group is gid has in the sandbox.
+func (fs *filesystem) ownerGID(gid uint32) uint32 {
+	if fs.opts.shared {
+		return fs.opts.sharedGID
+	}
+	return gid
+}
+
+// hostOwner returns the owner a file created for uid and gid is given on the host: none,
+// leaving the creating account's, where the filesystem is shared.
+func (fs *filesystem) hostOwner(uid auth.KUID, gid auth.KGID) (auth.KUID, auth.KGID) {
+	if fs.opts.shared {
+		return auth.NoID, auth.NoID
+	}
+	return uid, gid
+}
+
 // Precondition: fs.renameMu is locked.
 func (d *dentry) setStat(ctx context.Context, creds *auth.Credentials, opts *vfs.SetStatOptions, mnt *vfs.Mount) error {
 	stat := &opts.Stat
@@ -1518,6 +1560,13 @@ func (d *dentry) setStat(ctx context.Context, creds *auth.Credentials, opts *vfs
 	mode := linux.FileMode(d.inode.mode.Load())
 	if err := vfs.CheckSetStat(ctx, creds, opts, mode, nil, auth.KUID(d.inode.uid.Load()), auth.KGID(d.inode.gid.Load())); err != nil {
 		return err
+	}
+	if d.inode.fs.opts.shared {
+		// Every file here has the one owner, as on a file system without owners.
+		stat.Mask &^= linux.STATX_UID | linux.STATX_GID
+		if stat.Mask == 0 {
+			return nil
+		}
 	}
 	if opts.NeedWritePerm {
 		// truncate(2), unlike ftruncate(2), acquires write access to the file
