@@ -22,6 +22,7 @@ import (
 	"gvisor.dev/gvisor/pkg/hostarch"
 	"gvisor.dev/gvisor/pkg/safemem"
 	"gvisor.dev/gvisor/pkg/sentry/memmap"
+	"gvisor.dev/gvisor/pkg/sentry/pgalloc"
 	"gvisor.dev/gvisor/pkg/sentry/platform"
 	"gvisor.dev/gvisor/pkg/sync"
 	"gvisor.dev/gvisor/pkg/usermem"
@@ -109,6 +110,11 @@ func (mm *MemoryManager) asioEnabled(opts usermem.IOOpts) bool {
 func translateIOError(ctx context.Context, err error) error {
 	if err == nil {
 		return nil
+	}
+	if err == pgalloc.ErrMemoryLimit {
+		// The caller waits for the sandbox's OOM killer and tries again, as
+		// Linux retries a fault in copy_to_user after its OOM killer has run.
+		return err
 	}
 	if logIOErrors {
 		ctx.Debugf("MM I/O error: %v", err)

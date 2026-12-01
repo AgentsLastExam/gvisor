@@ -190,6 +190,11 @@ type MemoryFile struct {
 	// opts holds options passed to NewMemoryFile. opts is immutable.
 	opts MemoryFileOpts
 
+	// hostLimit, if not nil, refuses allocations that would take the host
+	// memory cgroup within its headroom of its limit. It is set once, before
+	// the application runs.
+	hostLimit *HostMemoryLimit
+
 	// savable is true if this MemoryFile will be saved via SaveTo() during
 	// the kernel's SaveTo operation.
 	savable atomicbitops.Bool
@@ -622,6 +627,12 @@ type allocState struct {
 func (f *MemoryFile) Allocate(length uint64, opts AllocOpts) (memmap.FileRange, error) {
 	if length == 0 || !hostarch.IsPageAligned(length) || (opts.Huge && !hostarch.IsHugePageAligned(length)) {
 		panic(fmt.Sprintf("invalid allocation length: %#x", length))
+	}
+
+	if f.hostLimit != nil {
+		if err := f.hostLimit.check(length); err != nil {
+			return memmap.FileRange{}, err
+		}
 	}
 
 	alloc := allocState{
