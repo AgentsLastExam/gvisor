@@ -38,6 +38,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/atomicbitops"
 	"gvisor.dev/gvisor/pkg/context"
@@ -116,6 +117,12 @@ type filesystem struct {
 	// maxSizeInPages is the maximum permissible size for the tmpfs in terms of pages.
 	// This field is immutable.
 	maxSizeInPages uint64
+
+	// sized is true if the tmpfs has a size of its own: one given in its
+	// mount options, or the default size limit. Without one, a tmpfs whose
+	// memory file is a file on disk, as the upper layer of a disk-backed
+	// overlay is, reports that file's filesystem in statfs(2). Immutable.
+	sized bool
 
 	// maxInodes is the maximum permissible number of inodes for the tmpfs.
 	// If maxInodes == 0, there is no limit on the number of inodes.
@@ -281,6 +288,7 @@ func (fstype FilesystemType) GetFilesystem(ctx context.Context, vfsObj *vfs.Virt
 	}
 
 	maxSizeInPages := getDefaultSizeLimit(disableDefaultSizeLimit) >> hostarch.PageShift
+	sized := !disableDefaultSizeLimit
 	maxInodes := getDefaultInodeLimit(disableDefaultSizeLimit)
 	rootKUID := creds.FilesystemKUID
 	rootKGID := creds.FilesystemKGID
@@ -313,6 +321,7 @@ func (fstype FilesystemType) GetFilesystem(ctx context.Context, vfsObj *vfs.Virt
 				printedSize = 0
 			}
 			printedOptsMap[optSize] = fmt.Sprintf("size=%vk", printedSize)
+			sized = true
 
 		case optNrBlocks:
 			maxBlocks, percentageSpecified, err := parseSize(value)
@@ -327,6 +336,7 @@ func (fstype FilesystemType) GetFilesystem(ctx context.Context, vfsObj *vfs.Virt
 			maxSizeInPages = maxBlocks
 			printedSize := (maxSizeInPages*uint64(hostarch.PageSize) + 1023) / 1024
 			printedOptsMap[optSize] = fmt.Sprintf("size=%vk", printedSize)
+			sized = true
 
 		case optNrInodes:
 			var err error
@@ -431,6 +441,7 @@ func (fstype FilesystemType) GetFilesystem(ctx context.Context, vfsObj *vfs.Virt
 		huge:             huge,
 		maxFilenameLen:   linux.NAME_MAX,
 		maxSizeInPages:   maxSizeInPages,
+		sized:            sized,
 		maxInodes:        maxInodes,
 		allowXattrPrefix: allowXattrPrefix,
 	}
@@ -541,6 +552,17 @@ func (fs *filesystem) statFS() linux.Statfs {
 	pagesUsed := fs.pagesUsed.Load()
 	st.BlocksFree = fs.maxSizeInPages - pagesUsed
 	st.BlocksAvailable = fs.maxSizeInPages - pagesUsed
+
+	// Without a size of its own, a tmpfs on a file on disk is as large as
+	// that file's filesystem, where its pages go.
+	var host unix.Statfs_t
+	if !fs.sized && fs.mf.IsDiskBacked() && unix.Fstatfs(fs.mf.FD(), &host) == nil {
+		st.BlockSize = host.Bsize
+		st.FragmentSize = host.Frsize
+		st.Blocks = host.Blocks
+		st.BlocksFree = host.Bfree
+		st.BlocksAvailable = host.Bavail
+	}
 
 	// If nr_inodes is set for tmpfs return set values.
 	st.Files = fs.maxInodes
