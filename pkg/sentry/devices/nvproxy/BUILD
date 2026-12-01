@@ -61,6 +61,7 @@ go_library(
         "seccomp_filters.go",
         "uvm.go",
         "uvm_mmap.go",
+        "uvm_mode.go",
         "uvm_tools.go",
         "uvm_unsafe.go",
         "version.go",
@@ -94,6 +95,7 @@ go_library(
         "//pkg/sentry/kernel/auth",
         "//pkg/sentry/memmap",
         "//pkg/sentry/mm",
+        "//pkg/sentry/platform",
         "//pkg/sentry/vfs",
         "//pkg/sync",
         "//pkg/sync/locking",
@@ -113,6 +115,7 @@ go_test(
     deps = [
         "//pkg/abi/nvgpu",
         "//pkg/context",
+        "//pkg/errors/linuxerr",
         "//pkg/hostarch",
         "//pkg/seccomp",
         "//pkg/sentry/devices/nvproxy/nvconf",
