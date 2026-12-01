@@ -558,6 +558,15 @@ type AllocOpts struct {
 	// Dir indicates the direction in which offsets are allocated.
 	Dir Direction
 
+	// If Adjacent is not zero, the allocation continues an earlier one that
+	// ends at offset Adjacent if Dir is BottomUp, or begins there if Dir is
+	// TopDown, as when both back neighbouring pages of one mapping. If the
+	// pages next to it are free, Allocate returns them, so that the two
+	// ranges are contiguous; otherwise it leaves 2 MiB of free space on either
+	// side of the allocation, extending the file if it must, so that later
+	// allocations can continue it there in turn.
+	Adjacent uint64
+
 	// If ReaderFunc is provided, the allocated memory is filled by calling it
 	// repeatedly until either length bytes are read or a non-nil error is
 	// returned. It returns the allocated memory, truncated down to the nearest
@@ -789,6 +798,7 @@ func (f *MemoryFile) findAllocatableAndMarkUsed(alloc *allocState) (fr memmap.Fi
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
+	var ufgap unfreeGapIterator
 	if alloc.willCommit {
 		// Try to recycle waste pages, since this avoids the overhead of
 		// decommitting and then committing them again.
@@ -832,10 +842,25 @@ func (f *MemoryFile) findAllocatableAndMarkUsed(alloc *allocState) (fr memmap.Fi
 		}
 	}
 
+	if alloc.opts.Adjacent != 0 {
+		ufgap, fr = findAdjacent(unfree, alloc)
+		if !ufgap.Ok() {
+			// Extend the file rather than take the free space that other
+			// allocations continue into.
+			grow := *alloc
+			grow.length += 2 * adjacentRoom(alloc)
+			if f.extendChunksLocked(&grow) == nil {
+				ufgap, fr = findAdjacent(unfree, alloc)
+			}
+		}
+		if ufgap.Ok() {
+			goto markUsed
+		}
+	}
+
 	// No suitable waste pages or we can't use them.
 retryFree:
 	// Try to allocate free pages from existing chunks.
-	var ufgap unfreeGapIterator
 	if alloc.opts.Dir == BottomUp {
 		ufgap = unfree.FirstLargeEnoughGap(alloc.length)
 	} else {
@@ -861,6 +886,7 @@ retryFree:
 			End:   ufgap.End(),
 		}
 	}
+markUsed:
 	unfree.Insert(ufgap, fr, unfreeInfo{refs: 1})
 	// These pages should all be known-decommitted; mark them
 	// unknown-commitment, since they can be concurrently committed by the
@@ -877,6 +903,42 @@ retryFree:
 		commitSeq:      f.commitSeq,
 	})
 	return
+}
+
+// adjacentRoom returns the free space that an allocation that cannot continue
+// alloc.opts.Adjacent leaves on either side of itself: 2 MiB, or a huge page
+// for a huge allocation, which must stay hugepage-aligned.
+func adjacentRoom(alloc *allocState) uint64 {
+	if alloc.huge {
+		return uint64(hostarch.HugePageSize)
+	}
+	return 2 << 20
+}
+
+// findAdjacent returns the free range of alloc.length bytes next to
+// alloc.opts.Adjacent, in direction alloc.opts.Dir, if there is one; or else a
+// free range adjacentRoom(alloc) away from the start (or the end, if
+// alloc.opts.Dir is TopDown) of the first (or last) gap that leaves as much
+// free space beyond it. It also returns the gap in unfree that contains the
+// range, which is terminal if there is no such range.
+func findAdjacent(unfree *unfreeSet, alloc *allocState) (unfreeGapIterator, memmap.FileRange) {
+	at, length, room := alloc.opts.Adjacent, alloc.length, adjacentRoom(alloc)
+	fr := memmap.FileRange{at, at + length}
+	if alloc.opts.Dir == TopDown {
+		fr = memmap.FileRange{at - length, at}
+	}
+	if ufgap := unfree.FindGap(fr.Start); fr.WellFormed() && ufgap.Ok() && ufgap.Range().IsSupersetOf(fr) {
+		return ufgap, fr
+	}
+	var ufgap unfreeGapIterator
+	if alloc.opts.Dir == BottomUp {
+		if ufgap = unfree.FirstLargeEnoughGap(length + 2*room); ufgap.Ok() {
+			fr = memmap.FileRange{ufgap.Start() + room, ufgap.Start() + room + length}
+		}
+	} else if ufgap = unfree.LastLargeEnoughGap(length + 2*room); ufgap.Ok() {
+		fr = memmap.FileRange{ufgap.End() - room - length, ufgap.End() - room}
+	}
+	return ufgap, fr
 }
 
 // findRecyclable returns a gap in unwaste that is large enough for alloc, and
