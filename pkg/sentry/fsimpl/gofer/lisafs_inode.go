@@ -163,10 +163,10 @@ func (fs *filesystem) newLisafsDentry(ctx context.Context, ino *lisafs.Inode) (*
 			temp.i.inode.init(&temp.i)
 			inode := &temp.i.inode
 			if ino.Stat.Mask&linux.STATX_UID != 0 {
-				inode.uid = atomicbitops.FromUint32(dentryUID(lisafs.UID(ino.Stat.UID)))
+				inode.uid = atomicbitops.FromUint32(fs.ownerUID(dentryUID(lisafs.UID(ino.Stat.UID))))
 			}
 			if ino.Stat.Mask&linux.STATX_GID != 0 {
-				inode.gid = atomicbitops.FromUint32(dentryGID(lisafs.GID(ino.Stat.GID)))
+				inode.gid = atomicbitops.FromUint32(fs.ownerGID(dentryGID(lisafs.GID(ino.Stat.GID))))
 			}
 			if ino.Stat.Mask&linux.STATX_SIZE != 0 {
 				inode.size = atomicbitops.FromUint64(ino.Stat.Size)
@@ -309,10 +309,10 @@ func (i *lisafsInode) updateMetadataFromStatxLocked(stat *lisafs.Statx) {
 		i.inode.mode.Store(uint32(stat.Mode))
 	}
 	if stat.Mask&linux.STATX_UID != 0 {
-		i.inode.uid.Store(dentryUID(lisafs.UID(stat.UID)))
+		i.inode.uid.Store(i.fs.ownerUID(dentryUID(lisafs.UID(stat.UID))))
 	}
 	if stat.Mask&linux.STATX_GID != 0 {
-		i.inode.gid.Store(dentryGID(lisafs.GID(stat.GID)))
+		i.inode.gid.Store(i.fs.ownerGID(dentryGID(lisafs.GID(stat.GID))))
 	}
 	if stat.Blksize != 0 {
 		i.inode.blockSize.Store(stat.Blksize)
@@ -490,7 +490,8 @@ func (i *lisafsInode) newChildDentry(ctx context.Context, childIno *lisafs.Inode
 
 func (i *lisafsInode) mknod(ctx context.Context, name string, creds *auth.Credentials, opts *vfs.MknodOptions) (*dentry, error) {
 	if _, ok := opts.Endpoint.(transport.HostBoundEndpoint); !ok {
-		childInode, err := i.controlFD.MknodAt(ctx, name, opts.Mode, lisafs.UID(creds.FilesystemKUID), lisafs.GID(creds.FilesystemKGID), opts.DevMinor, opts.DevMajor)
+		hostUID, hostGID := i.hostOwner(creds.FilesystemKUID, creds.FilesystemKGID)
+		childInode, err := i.controlFD.MknodAt(ctx, name, opts.Mode, hostUID, hostGID, opts.DevMinor, opts.DevMajor)
 		if err != nil {
 			return nil, err
 		}
@@ -499,7 +500,8 @@ func (i *lisafsInode) mknod(ctx context.Context, name string, creds *auth.Creden
 
 	// This mknod(2) is coming from unix bind(2), as opts.Endpoint is set.
 	sockType := opts.Endpoint.(transport.Endpoint).Type()
-	childInode, boundSocketFD, err := i.controlFD.BindAt(ctx, sockType, name, opts.Mode, lisafs.UID(creds.FilesystemKUID), lisafs.GID(creds.FilesystemKGID))
+	hostUID, hostGID := i.hostOwner(creds.FilesystemKUID, creds.FilesystemKGID)
+	childInode, boundSocketFD, err := i.controlFD.BindAt(ctx, sockType, name, opts.Mode, hostUID, hostGID)
 	if err != nil {
 		return nil, err
 	}
@@ -532,7 +534,8 @@ func (i *lisafsInode) link(ctx context.Context, target *lisafsInode, name string
 }
 
 func (i *lisafsInode) mkdir(ctx context.Context, name string, mode linux.FileMode, uid auth.KUID, gid auth.KGID, createDentry bool) (*dentry, error) {
-	childDirInode, err := i.controlFD.MkdirAt(ctx, name, mode, lisafs.UID(uid), lisafs.GID(gid))
+	hostUID, hostGID := i.hostOwner(uid, gid)
+	childDirInode, err := i.controlFD.MkdirAt(ctx, name, mode, hostUID, hostGID)
 	if err != nil {
 		return nil, err
 	}
@@ -543,7 +546,8 @@ func (i *lisafsInode) mkdir(ctx context.Context, name string, mode linux.FileMod
 }
 
 func (i *lisafsInode) symlink(ctx context.Context, name, target string, creds *auth.Credentials) (*dentry, error) {
-	symlinkInode, err := i.controlFD.SymlinkAt(ctx, name, target, lisafs.UID(creds.FilesystemKUID), lisafs.GID(creds.FilesystemKGID))
+	hostUID, hostGID := i.hostOwner(creds.FilesystemKUID, creds.FilesystemKGID)
+	symlinkInode, err := i.controlFD.SymlinkAt(ctx, name, target, hostUID, hostGID)
 	if err != nil {
 		return nil, err
 	}
@@ -551,7 +555,8 @@ func (i *lisafsInode) symlink(ctx context.Context, name, target string, creds *a
 }
 
 func (i *lisafsInode) openCreate(ctx context.Context, name string, flags uint32, mode linux.FileMode, uid auth.KUID, gid auth.KGID, createDentry bool) (*dentry, handle, error) {
-	ino, openFD, hostFD, err := i.controlFD.OpenCreateAt(ctx, name, flags, mode, lisafs.UID(uid), lisafs.GID(gid))
+	hostUID, hostGID := i.hostOwner(uid, gid)
+	ino, openFD, hostFD, err := i.controlFD.OpenCreateAt(ctx, name, flags, mode, hostUID, hostGID)
 	if err != nil {
 		return nil, noHandle, err
 	}
@@ -761,4 +766,11 @@ func doRevalidationLisafs(ctx context.Context, vfsObj *vfs.VirtualFilesystem, st
 		lastUnlockedDentry = i
 	}
 	return nil
+}
+
+// hostOwner returns the owner a file created for uid and gid is given on the host, in the
+// form lisafs takes: none to change, where the filesystem is shared.
+func (i *lisafsInode) hostOwner(uid auth.KUID, gid auth.KGID) (lisafs.UID, lisafs.GID) {
+	uid, gid = i.fs.hostOwner(uid, gid)
+	return lisafs.UID(uid), lisafs.GID(gid)
 }

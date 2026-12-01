@@ -199,10 +199,10 @@ func (fs *filesystem) newDirectfsDentry(controlFD int) (*dentry, error) {
 			temp.i.inode.init(&temp.i)
 			inode := &temp.i.inode
 			if stat.Mask&linux.STATX_UID != 0 {
-				inode.uid = atomicbitops.FromUint32(stat.Uid)
+				inode.uid = atomicbitops.FromUint32(fs.ownerUID(stat.Uid))
 			}
 			if stat.Mask&linux.STATX_GID != 0 {
-				inode.gid = atomicbitops.FromUint32(stat.Gid)
+				inode.gid = atomicbitops.FromUint32(fs.ownerGID(stat.Gid))
 			}
 			if stat.Mask&linux.STATX_SIZE != 0 {
 				inode.size = atomicbitops.FromUint64(stat.Size)
@@ -373,10 +373,10 @@ func (i *directfsInode) updateMetadataFromStatxLocked(stat *unix.Statx_t) {
 		i.inode.mode.Store(uint32(stat.Mode))
 	}
 	if stat.Mask&linux.STATX_UID != 0 {
-		i.inode.uid.Store(stat.Uid)
+		i.inode.uid.Store(i.fs.ownerUID(stat.Uid))
 	}
 	if stat.Mask&linux.STATX_GID != 0 {
-		i.inode.gid.Store(stat.Gid)
+		i.inode.gid.Store(i.fs.ownerGID(stat.Gid))
 	}
 	if stat.Blksize != 0 {
 		i.inode.blockSize.Store(stat.Blksize)
@@ -639,6 +639,7 @@ func (i *directfsInode) removeXattr(ctx context.Context, name string, d *dentry)
 // getCreatedChild opens the newly created child, sets its uid/gid, constructs
 // a disconnected dentry and returns it.
 func (i *directfsInode) getCreatedChild(name string, uid auth.KUID, gid auth.KGID, isDir bool, createDentry bool, d *dentry) (*dentry, error) {
+	uid, gid = i.fs.hostOwner(uid, gid)
 	unlinkFlags := 0
 	extraOpenFlags := 0
 	if isDir {
@@ -716,7 +717,8 @@ func (i *directfsInode) bindAt(ctx context.Context, name string, creds *auth.Cre
 		return nil, err
 	}
 	sockType := opts.Endpoint.(transport.Endpoint).Type()
-	childInode, boundSocketFD, err := i.controlFDLisa.BindAt(ctx, sockType, name, opts.Mode, lisafs.UID(creds.FilesystemKUID), lisafs.GID(creds.FilesystemKGID))
+	uid, gid := i.fs.hostOwner(creds.FilesystemKUID, creds.FilesystemKGID)
+	childInode, boundSocketFD, err := i.controlFDLisa.BindAt(ctx, sockType, name, opts.Mode, lisafs.UID(uid), lisafs.GID(gid))
 	if err != nil {
 		return nil, err
 	}
@@ -789,7 +791,17 @@ func (i *directfsInode) openCreate(name string, accessFlags uint32, mode linux.F
 
 func (i *directfsInode) getDirentsLocked(recordDirent func(name string, key inoKey, dType uint8), d *dentry) error {
 	readFD := int(i.readFD.RacyLoad())
-	if _, err := unix.Seek(readFD, 0, 0); err != nil {
+	if i.fs.opts.shared {
+		// A network file system's client lists a directory that stays open from what it
+		// cached of it, which misses what another machine added; one opened anew asks the
+		// server, as close-to-open consistency has it.
+		fd, err := unix.Openat(i.controlFD, ".", unix.O_RDONLY|unix.O_NONBLOCK|unix.O_DIRECTORY|hostOpenFlags, 0)
+		if err != nil {
+			return err
+		}
+		defer unix.Close(fd)
+		readFD = fd
+	} else if _, err := unix.Seek(readFD, 0, 0); err != nil {
 		return err
 	}
 
