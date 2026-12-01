@@ -1059,6 +1059,11 @@ func (c *containerMounter) mountSubmount(ctx context.Context, spec *specs.Spec, 
 
 	if submount.goferMountConf.ShouldUseOverlayfs() {
 		log.Infof("Adding overlay on top of mount %q", submount.mount.Destination)
+		// A mount AnnotationOverlayMounts lists is writable through its
+		// overlay, even where its spec says "ro"; its lower stays read-only.
+		if listed, _ := specutils.OverlaidMount(spec, submount.mount.Destination); listed {
+			opts.ReadOnly = false
+		}
 		var cleanup func()
 		opts, cleanup, err = c.configureOverlay(ctx, conf, creds, opts, fsName, submount.filestoreFD, submount.goferMountConf, submount.mount.Destination, nil)
 		if err != nil {
