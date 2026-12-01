@@ -75,6 +75,9 @@ func (nf *NFTables) checkHook(pkt *stack.PacketBuffer, route *stack.Route, outNI
 	if !IsNFTablesEnabled() {
 		return true
 	}
+	// nftables tracks and NATs connections apart from iptables.
+	pkt.SwapNFTablesState()
+	defer pkt.SwapNFTablesState()
 	v, err := nf.EvaluateHook(af, hook, pkt, route, outNICID)
 
 	if err != nil {
