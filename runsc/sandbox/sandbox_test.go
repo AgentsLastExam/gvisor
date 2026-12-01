@@ -286,6 +286,52 @@ func TestCalculateCPUNum(t *testing.T) {
 	})
 }
 
+func TestEnclosingCPUNum(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		cpuMax          string // "" if the cgroup has no cpu.max
+		cpuNum          int
+		cpuNumFromQuota bool
+		want            int
+		wantQuota       int64
+		wantPeriod      int64
+	}{
+		{name: "quota of 2 CPUs", cpuMax: "200000 100000", cpuNum: 128, cpuNumFromQuota: true, want: 2, wantQuota: 200000, wantPeriod: 100000},
+		{name: "quota of 4 CPUs", cpuMax: "400000 100000", cpuNum: 128, cpuNumFromQuota: true, want: 4, wantQuota: 400000, wantPeriod: 100000},
+		{name: "fractional quota rounds up", cpuMax: "250000 100000", cpuNum: 128, cpuNumFromQuota: true, want: 3, wantQuota: 250000, wantPeriod: 100000},
+		{name: "quota of 1 CPU keeps the minimum of 2", cpuMax: "100000 100000", cpuNum: 128, cpuNumFromQuota: true, want: 2, wantQuota: 100000, wantPeriod: 100000},
+		{name: "quota above the CPUs it may run on only lowers", cpuMax: "800000 100000", cpuNum: 4, cpuNumFromQuota: true, want: 4, wantQuota: 800000, wantPeriod: 100000},
+		{name: "no quota", cpuMax: "max 100000", cpuNum: 4, cpuNumFromQuota: true, want: 4, wantQuota: -1, wantPeriod: -1},
+		{name: "no cpu.max", cpuNum: 4, cpuNumFromQuota: true, want: 4, wantQuota: -1, wantPeriod: -1},
+		{name: "quota ignored without cpu-num-from-quota", cpuMax: "200000 100000", cpuNum: 128, want: 128, wantQuota: 200000, wantPeriod: 100000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if tc.cpuMax != "" {
+				if err := os.WriteFile(filepath.Join(dir, "cpu.max"), []byte(tc.cpuMax+"\n"), 0644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, quota, period, err := enclosingCPUNum(dir, tc.cpuNum, tc.cpuNumFromQuota)
+			if err != nil {
+				t.Fatalf("enclosingCPUNum: %v", err)
+			}
+			if got != tc.want || quota != tc.wantQuota || period != tc.wantPeriod {
+				t.Errorf("enclosingCPUNum() = %d, %d, %d; want %d, %d, %d", got, quota, period, tc.want, tc.wantQuota, tc.wantPeriod)
+			}
+		})
+	}
+	t.Run("invalid cpu.max", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "cpu.max"), []byte("bogus\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, _, err := enclosingCPUNum(dir, 4, true); err == nil {
+			t.Errorf("enclosingCPUNum(bogus) succeeded, want error")
+		}
+	})
+}
+
 func TestLifecycleCPUNum(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
