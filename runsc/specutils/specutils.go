@@ -82,6 +82,14 @@ const (
 	//	"dev.gvisor.dmi.product-name": "<name>"
 	AnnotationProductName = "dev.gvisor.dmi.product-name"
 
+	// AnnotationOverlayMounts lists, separated by colons, the destinations of
+	// the mounts that --overlay2=all overlays, read-only ones included, which
+	// the overlay makes writable; without it, it overlays every writable mount.
+	//
+	// Usage:
+	//	"dev.gvisor.overlay2.mounts": "/work:/srv"
+	AnnotationOverlayMounts = "dev.gvisor.overlay2.mounts"
+
 	// annotationSeccomp indicates what seccomp rules was set to a given container.
 	//
 	// Usage:
@@ -648,6 +656,18 @@ func capsFromNames(names []string, skipSet map[linux.Capability]struct{}) (auth.
 		caps = append(caps, c)
 	}
 	return auth.CapabilitySetOfMany(caps), nil
+}
+
+// OverlaidMount reports whether AnnotationOverlayMounts lists the mount at dst,
+// and whether the annotation is present.
+func OverlaidMount(spec *specs.Spec, dst string) (listed, annotated bool) {
+	list, annotated := spec.Annotations[AnnotationOverlayMounts]
+	for _, d := range strings.Split(list, ":") {
+		if d != "" && filepath.Clean(d) == filepath.Clean(dst) {
+			return true, true
+		}
+	}
+	return false, annotated
 }
 
 // IsGoferMount returns true if the given mount can be mounted as an external
