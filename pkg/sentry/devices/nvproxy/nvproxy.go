@@ -93,6 +93,7 @@ func Register(vfsObj *vfs.VirtualFilesystem, opts *Options) (*DeviceInfo, error)
 		useDevGofer:            opts.UseDevGofer,
 		procDriverNvidiaParams: opts.HostSettings.ProcDriverNvidiaParams,
 		frontendFDs:            make(map[*frontendFD]struct{}),
+		containerUVMModes:      make(map[string]bool),
 		clients:                make(map[nvgpu.Handle]*rootClient),
 		vidmemLimit:            opts.GPUMemoryLimit,
 		vidmemUsed:             make(map[uint32]uint64),
@@ -259,6 +260,8 @@ type nvproxy struct {
 
 	fdsMu       fdsMutex `state:"nosave"`
 	frontendFDs map[*frontendFD]struct{}
+	// Recomputed from destination hardware during restore; protected by fdsMu.
+	containerUVMModes map[string]bool `state:"nosave"`
 
 	clientsMu sync.RWMutex `state:"nosave"`
 	clients   map[nvgpu.Handle]*rootClient

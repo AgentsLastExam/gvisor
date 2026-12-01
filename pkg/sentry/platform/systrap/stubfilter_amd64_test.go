@@ -149,7 +149,10 @@ func TestRealStubFilterArchPrctl(t *testing.T) {
 		{"host", createStub, !cpuid.HostFeatureSet().UseFSGSBASE()},
 		// The zero `ArchState` has no FSGSBASE.
 		{"no_fsgsbase", func() (*thread, error) {
-			return attachedThread(unix.CLONE_FILES|uintptr(unix.SIGCHLD), &sysmsg.ArchState{})
+			return attachedThread(unix.CLONE_FILES|uintptr(unix.SIGCHLD), &sysmsg.ArchState{}, nil)
+		}, true},
+		{"no_fsgsbase_with_ioctl", func() (*thread, error) {
+			return attachedThread(unix.CLONE_FILES|uintptr(unix.SIGCHLD), &sysmsg.ArchState{}, seccomp.PerArg{seccomp.NonNegativeFD{}, seccomp.EqualTo(unix.TIOCINQ)})
 		}, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {

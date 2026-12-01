@@ -391,6 +391,20 @@ type stubProgram struct {
 	fn   func(precompiledseccomp.Values) *seccomp.Program
 }
 
+// StubProcessForName builds the same stub filter as the named precompiled
+// program so that device-specific rules can be added before compilation.
+func StubProcessForName(name string, vars precompiledseccomp.Values) *seccomp.Program {
+	if name == StubProcessName {
+		return StubProcess(vars)
+	}
+	for _, p := range archPrograms() {
+		if p.name == name {
+			return p.fn(vars)
+		}
+	}
+	panic(fmt.Sprintf("unknown stub process filter %q", name))
+}
+
 // PrecompiledPrograms returns the set of seccomp programs to precompile.
 func PrecompiledPrograms() ([]precompiledseccomp.Program, error) {
 	var programs []precompiledseccomp.Program

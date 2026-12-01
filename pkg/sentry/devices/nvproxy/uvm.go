@@ -29,6 +29,7 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/kernel"
 	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 	"gvisor.dev/gvisor/pkg/sentry/memmap"
+	"gvisor.dev/gvisor/pkg/sentry/platform"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
 	"gvisor.dev/gvisor/pkg/usermem"
 	"gvisor.dev/gvisor/pkg/waiter"
@@ -51,6 +52,15 @@ func (dev *uvmDevice) Open(ctx context.Context, mnt *vfs.Mount, vfsd *vfs.Dentry
 	if err != nil {
 		return nil, err
 	}
+	dev.nvp.fdsMu.Lock()
+	applicationMM, ok := dev.nvp.containerUVMModes[fd.containerName]
+	dev.nvp.fdsMu.Unlock()
+	if !ok {
+		unix.Close(int(fd.hostFD))
+		ctx.Warningf("nvproxy: UVM mode is not configured for container %q", fd.containerName)
+		return nil, linuxerr.EIO
+	}
+	fd.applicationMM = applicationMM
 	if err := fdnotifier.AddFD(fd.hostFD, &fd.queue); err != nil {
 		unix.Close(int(fd.hostFD))
 		return nil, err
@@ -84,6 +94,9 @@ type uvmFD struct {
 	containerName string
 	hostFD        int32
 	memmapFile    uvmFDMemmapFile
+	applicationMM bool `state:"nosave"`
+	// Application-bound UVM cannot be restored against a different host mm.
+	applicationMMInitialized atomicbitops.Bool
 
 	queue waiter.Queue
 
@@ -210,10 +223,38 @@ func uvmIoctlSimple[Params any, PtrParams hasStatusPtr[Params]](ui *uvmIoctlStat
 	return n, nil
 }
 
+// uvmIoctlInApplicationMM accepts only flat, application-controlled arguments.
+// Preserve the input fields; only the driver's status is an output.
+func uvmIoctlInApplicationMM[Params any, PtrParams hasStatusPtr[Params]](ui *uvmIoctlState, as platform.HostMMIO, params PtrParams) (uintptr, error) {
+	buf := ui.t.CopyScratchBuffer(params.SizeBytes())
+	params.MarshalUnsafe(buf)
+	result, err := as.IoctlFlat(ui.hostFD, ui.cmd, buf)
+	if err != nil {
+		return 0, err
+	}
+	if result.Errno != 0 {
+		return result.Return, result.Errno
+	}
+	var output Params
+	PtrParams(&output).UnmarshalUnsafe(buf)
+	params.SetStatus(PtrParams(&output).GetStatus())
+	_, err = params.CopyOut(ui.t, ui.ioctlParamsAddr)
+	return result.Return, err
+}
+
 func uvmInitialize(ui *uvmIoctlState) (uintptr, error) {
 	var ioctlParams nvgpu.UVM_INITIALIZE_PARAMS
 	if _, err := ioctlParams.CopyIn(ui.t, ui.ioctlParamsAddr); err != nil {
 		return 0, err
+	}
+	if ui.fd != nil && ui.fd.applicationMM {
+		if as, ok := ui.t.MemoryManager().AddressSpace().(platform.HostMMIO); ok {
+			// ATS requires UVM to retain the application's host mm. Record
+			// the attempt before execution: the returned status is untrusted.
+			ui.fd.applicationMMInitialized.Store(true)
+			return uvmIoctlInApplicationMM(ui, as, &ioctlParams)
+		}
+		return 0, linuxerr.EOPNOTSUPP
 	}
 	origFlags := ioctlParams.Flags
 	// This is necessary to share the host UVM FD between sentry and
@@ -250,6 +291,14 @@ func uvmMMInitialize(ui *uvmIoctlState) (uintptr, error) {
 		return 0, uvmFailWithStatus(ui, &ioctlParams, nvgpu.NV_ERR_INVALID_ARGUMENT)
 	}
 
+	// UVM_MM_INITIALIZE makes this file retain the original UVM file and its
+	// host mm. Mark the attempt before calling the driver, even if another
+	// task has not yet finished initializing the referenced file. Driver
+	// status must not decide whether the resulting state can be checkpointed.
+	if ui.fd != nil && uvmFile.applicationMM {
+		ui.fd.applicationMMInitialized.Store(true)
+	}
+
 	origFD := ioctlParams.UvmFD
 	ioctlParams.UvmFD = uvmFile.hostFD
 	n, err := uvmIoctlInvoke(ui, &ioctlParams)
@@ -272,6 +321,71 @@ func uvmMMInitialize(ui *uvmIoctlState) (uintptr, error) {
 		return n, err
 	}
 	return n, nil
+}
+
+func uvmPopulatePageable(ui *uvmIoctlState) (uintptr, error) {
+	if ui.fd == nil {
+		// /dev/nvidia-uvm-tools does not implement this ioctl and the driver
+		// returns EINVAL for it. The Sentry's seccomp filters do not allow the
+		// command, so it must not be forwarded from the Sentry.
+		return 0, linuxerr.EINVAL
+	}
+	var ioctlParams nvgpu.UVM_POPULATE_PAGEABLE_PARAMS
+	if _, err := ioctlParams.CopyIn(ui.t, ui.ioctlParamsAddr); err != nil {
+		return 0, err
+	}
+	as, ok := ui.t.MemoryManager().AddressSpace().(platform.HostMMIO)
+	if !ui.fd.applicationMMInitialized.Load() || !ok {
+		return 0, linuxerr.EOPNOTSUPP
+	}
+	// Nonzero flags are reserved for NVIDIA's built-in tests or internal use.
+	if ioctlParams.Flags != 0 {
+		return 0, uvmFailWithStatus(ui, &ioctlParams, nvgpu.NV_ERR_INVALID_ARGUMENT)
+	}
+	ar, valid := hostarch.Addr(ioctlParams.Base).ToRange(ioctlParams.Length)
+	if !valid || ar.Length() == 0 || !ar.IsPageAligned() {
+		return 0, uvmFailWithStatus(ui, &ioctlParams, nvgpu.NV_ERR_INVALID_ADDRESS)
+	}
+	// UVM can only populate VMAs already installed in the host mm. Resolve
+	// lazy mappings and software COW once per range, inheriting VMA permissions.
+	// Reject driver-owned mappings before changing any host mappings: replacing
+	// a managed UVM VMA discards the allocation, and even a failed replacement
+	// of an RDMA mapping can leave a gap in the host mm.
+	mm := ui.t.MemoryManager()
+	if err := mm.EnsureAddressSpaceMappings(ui.ctx, ar); err != nil {
+		if linuxerr.Equals(linuxerr.EPERM, err) || linuxerr.Equals(linuxerr.EACCES, err) || linuxerr.Equals(linuxerr.EFAULT, err) {
+			return 0, uvmFailWithStatus(ui, &ioctlParams, nvgpu.NV_ERR_INVALID_ADDRESS)
+		}
+		return 0, err
+	}
+	return uvmIoctlInApplicationMM(ui, as, &ioctlParams)
+}
+
+func uvmSetPreferredLocationV550(ui *uvmIoctlState) (uintptr, error) {
+	as, ok := ui.t.MemoryManager().AddressSpace().(platform.HostMMIO)
+	if ui.fd == nil || !ui.fd.applicationMMInitialized.Load() || !ok {
+		return uvmIoctlSimple[nvgpu.UVM_SET_PREFERRED_LOCATION_PARAMS_V550](ui)
+	}
+	var params nvgpu.UVM_SET_PREFERRED_LOCATION_PARAMS_V550
+	if _, err := params.CopyIn(ui.t, ui.ioctlParamsAddr); err != nil {
+		return 0, err
+	}
+	// NVIDIA requires the calling mm to match UVM's saved mm when applying
+	// preferred-location policy to ATS memory, including pinned allocations.
+	return uvmIoctlInApplicationMM(ui, as, &params)
+}
+
+func uvmUnsetPreferredLocation(ui *uvmIoctlState) (uintptr, error) {
+	as, ok := ui.t.MemoryManager().AddressSpace().(platform.HostMMIO)
+	if ui.fd == nil || !ui.fd.applicationMMInitialized.Load() || !ok {
+		return uvmIoctlSimple[nvgpu.UVM_UNSET_PREFERRED_LOCATION_PARAMS](ui)
+	}
+	var params nvgpu.UVM_UNSET_PREFERRED_LOCATION_PARAMS
+	if _, err := params.CopyIn(ui.t, ui.ioctlParamsAddr); err != nil {
+		return 0, err
+	}
+	// Removing ATS policy requires the same mm as setting it.
+	return uvmIoctlInApplicationMM(ui, as, &params)
 }
 
 func uvmIoctlHasFrontendFD[Params any, PtrParams hasFrontendFDAndStatusPtr[Params]](ui *uvmIoctlState) (uintptr, error) {
