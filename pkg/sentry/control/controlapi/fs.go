@@ -23,6 +23,9 @@ type TarRootfsUpperLayerOpts struct {
 	// ContainerID identifies which container's rootfs upper layer should be
 	// serialized.
 	ContainerID string
+	// Mount, if not empty, is the path in the container of the overlay
+	// mount whose upper layer is serialized instead of the rootfs's.
+	Mount string
 	// FilePayload contains the destination for output.
 	urpc.FilePayload
 }
