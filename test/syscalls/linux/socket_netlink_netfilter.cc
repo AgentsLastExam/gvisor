@@ -269,6 +269,50 @@ TEST(NetlinkNetfilterTest, AddAndRetrieveNewTable) {
   ASSERT_NO_ERRNO(NetfilterFlushRuleset(fd));
 }
 
+// The libnftnl of iptables 1.8.7 sends a batch's subsystem id in host byte
+// order, which Linux takes for NFNL_SUBSYS_NFTABLES.
+TEST(NetlinkNetfilterTest, AddTableInBatchWithSubsystemInHostByteOrder) {
+  SKIP_IF(!ASSERT_NO_ERRNO_AND_VALUE(HaveCaps()));
+  std::string test_table_name = GetUniqueTestTableName();
+  bool correct_response = false;
+
+  FileDescriptor fd = ASSERT_NO_ERRNO_AND_VALUE(NetfilterBoundSocket());
+
+  std::vector<char> add_request_buffer =
+      NlBatchReq()
+          .SeqStart(kSeq)
+          .Req(NlReq("newtable req ack inet")
+                   .Seq(kSeq + 1)
+                   .StrAttr(NFTA_TABLE_NAME, test_table_name)
+                   .Build())
+          .SeqEnd(kSeq + 2)
+          .Build();
+  // The batch begins with its batch begin message.
+  struct nfgenmsg* nfg = reinterpret_cast<struct nfgenmsg*>(NLMSG_DATA(
+      reinterpret_cast<struct nlmsghdr*>(add_request_buffer.data())));
+  nfg->res_id = NFNL_SUBSYS_NFTABLES;
+
+  std::vector<char> get_request_buffer =
+      NlReq("gettable req inet")
+          .Seq(kSeq + 3)
+          .StrAttr(NFTA_TABLE_NAME, test_table_name)
+          .Build();
+
+  ASSERT_NO_ERRNO(NetlinkNetfilterBatchRequestAckOrError(
+      fd, kSeq, kSeq + 2, add_request_buffer.data(),
+      add_request_buffer.size()));
+  ASSERT_NO_ERRNO(NetlinkRequestResponse(
+      fd, get_request_buffer.data(), get_request_buffer.size(),
+      [&](const struct nlmsghdr* hdr) {
+        correct_response = hdr->nlmsg_type ==
+                           ((NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_NEWTABLE);
+      },
+      false));
+
+  ASSERT_TRUE(correct_response);
+  ASSERT_NO_ERRNO(NetfilterFlushRuleset(fd));
+}
+
 TEST(NetlinkNetfilterTest, GetDumpTables) {
   SKIP_IF(!ASSERT_NO_ERRNO_AND_VALUE(HaveCaps()));
   std::string test_table_name = GetUniqueTestTableName();

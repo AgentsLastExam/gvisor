@@ -1335,7 +1335,13 @@ func (p *Protocol) receiveBatchMessage(ctx context.Context, ms *nlmsg.MessageSet
 
 	// The resource ID is a 16-bit value that is stored in network byte order.
 	// We ensure that it is in host byte order before passing it for processing.
+	// Like Linux's nfnetlink_rcv_skb_batch(), take NFNL_SUBSYS_NFTABLES in host
+	// byte order too ("Work around old nft using host byte order"), as the
+	// libnftnl of iptables 1.8.7 sends it.
 	resID := nlmsg.NetToHostU16(nfGenMsg.ResourceID)
+	if nfGenMsg.ResourceID == linux.NFNL_SUBSYS_NFTABLES {
+		resID = linux.NFNL_SUBSYS_NFTABLES
+	}
 	if err := p.processBatchMessage(ctx, buf, ms, hdr, resID); err != nil {
 		log.Debugf("Failed to process batch message: %v", err)
 		netlink.DumpErrorMessage(hdr, ms, err.GetError())
