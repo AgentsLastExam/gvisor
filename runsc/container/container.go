@@ -959,11 +959,17 @@ func (c *Container) WaitFSRestore() error {
 // the rootfs is not an overlayfs, it returns an error. It writes the tar file
 // to outFD.
 func (c *Container) TarRootfsUpperLayer(outFD *os.File) error {
-	log.Debugf("TarRootfsUpperLayer, cid: %s", c.ID)
+	return c.TarUpperLayer("", outFD)
+}
+
+// TarUpperLayer is TarRootfsUpperLayer for the overlay mount at mount, or the
+// rootfs if mount is empty.
+func (c *Container) TarUpperLayer(mount string, outFD *os.File) error {
+	log.Debugf("TarUpperLayer, cid: %s, mount: %q", c.ID, mount)
 	if err := c.CheckSandboxRunning(); err != nil {
 		return err
 	}
-	return c.Sandbox.TarRootfsUpperLayer(c.ID, outFD)
+	return c.Sandbox.TarRootfsUpperLayer(c.ID, mount, outFD)
 }
 
 // SignalContainer sends the signal to the container. If all is true and signal

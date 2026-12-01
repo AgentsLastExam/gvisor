@@ -3491,12 +3491,14 @@ func (s *Sandbox) ContainerRuntimeState(cid string) (sentryapi.ContainerRuntimeS
 }
 
 // TarRootfsUpperLayer serializes the rootfs upper layer of a given
-// container to a tar file. When the rootfs is not an overlayfs, it
-// returns an error. It writes the tar file to outFD.
-func (s *Sandbox) TarRootfsUpperLayer(containerID string, outFD *os.File) error {
-	log.Debugf("TarRootfsUpperLayer, sandbox: %q, container: %q", s.ID, containerID)
+// container, or the upper layer of its overlay mount at mount, to a tar file.
+// When that is not an overlayfs, it returns an error. It writes the tar file
+// to outFD.
+func (s *Sandbox) TarRootfsUpperLayer(containerID, mount string, outFD *os.File) error {
+	log.Debugf("TarRootfsUpperLayer, sandbox: %q, container: %q, mount: %q", s.ID, containerID, mount)
 	opts := controlapi.TarRootfsUpperLayerOpts{
 		ContainerID: containerID,
+		Mount:       mount,
 		FilePayload: urpc.FilePayload{Files: []*os.File{outFD}},
 	}
 	if err := s.call(sentryapi.FsTarRootfsUpperLayer, &opts, nil); err != nil {
