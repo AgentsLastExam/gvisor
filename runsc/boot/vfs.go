@@ -1327,6 +1327,13 @@ func createPrivateMemoryFile(file *os.File, resourceID checkpoint.ResourceID, ci
 //  1. /tmp is mounted explicitly: we should not override user's wish
 //  2. /tmp is not empty: mounting tmpfs would hide existing files in /tmp
 //
+// It's not mounted either when the root filesystem is writable, served by the
+// gofer or overlaid: /tmp is then a directory of the root filesystem, as under
+// runc. Without an overlay (--overlay2=none), the operator asked for the
+// container's writes to go to its filesystem on the host, and /tmp is part of
+// it; with one, its writes count against the overlay's size like the rest of
+// the root's.
+//
 // Note that when there are submounts inside of '/tmp', directories for the
 // mount points must be present, making '/tmp' not empty anymore.
 func (c *containerMounter) mountTmp(ctx context.Context, spec *specs.Spec, conf *config.Config, creds *auth.Credentials, mns *vfs.MountNamespace) error {
@@ -1336,6 +1343,10 @@ func (c *containerMounter) mountTmp(ctx context.Context, spec *specs.Spec, conf 
 			log.Debugf(`Explicit "/tmp" mount found, skipping internal tmpfs, mount: %+v`, m)
 			return nil
 		}
+	}
+	if rootfsConf := c.goferMountConfs[0]; (rootfsConf.ShouldUseLisafs() || rootfsConf.ShouldUseOverlayfs()) && !spec.Root.Readonly {
+		log.Infof(`Root filesystem is writable, skipping internal tmpfs for "/tmp"`)
+		return nil
 	}
 
 	root := mns.Root(ctx)
