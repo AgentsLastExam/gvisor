@@ -35,10 +35,11 @@ func TestFindAllocatable64K(t *testing.T) {
 		chunkHuge []bool
 		existing  []existingSegment
 		// Allocation parameters:
-		length  uint64
-		huge    bool
-		recycle bool
-		dir     Direction
+		length   uint64
+		huge     bool
+		recycle  bool
+		dir      Direction
+		adjacent uint64
 		// Expected outcome:
 		want uint64
 	}{
@@ -376,6 +377,16 @@ func TestFindAllocatable64K(t *testing.T) {
 			recycle: true,
 			want:    hugepage,
 		},
+		{
+			name:      "small allocation that cannot continue leaves 2 MiB, not a hugepage, on either side",
+			chunkHuge: []bool{false},
+			existing: []existingSegment{
+				{0, 2 * page, existingUsed},
+			},
+			length:   page,
+			adjacent: page,
+			want:     2*page + 2<<20,
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			// Build the fake MemoryFile.
@@ -425,8 +436,9 @@ func TestFindAllocatable64K(t *testing.T) {
 			alloc := allocState{
 				length: test.length,
 				opts: AllocOpts{
-					Huge: test.huge,
-					Dir:  test.dir,
+					Huge:     test.huge,
+					Dir:      test.dir,
+					Adjacent: test.adjacent,
 				},
 				huge: test.huge,
 			}
