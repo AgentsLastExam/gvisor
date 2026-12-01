@@ -44,6 +44,7 @@ go_test(
     size = "small",
     srcs = [
         "gofer_conf_test.go",
+        "rdma_test.go",
         "specutils_test.go",
     ],
     embed = [":specutils"],
