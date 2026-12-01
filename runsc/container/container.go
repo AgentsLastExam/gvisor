@@ -2468,6 +2468,13 @@ func setOOMScoreAdj(pid int, scoreAdj int) error {
 				log.Warningf("Process (%d) exited while setting oom_score_adj", pid)
 				return nil
 			}
+			// A process gives up its mm early in its exit but counts as
+			// running until all its threads are gone and, if it leads a PID
+			// namespace like the gofer and the Sentry, every process in it.
+			if processExiting(pid) {
+				log.Warningf("Process (%d) is exiting while setting oom_score_adj", pid)
+				return nil
+			}
 		}
 		return err
 	}
@@ -2480,6 +2487,25 @@ func setOOMScoreAdj(pid int, scoreAdj int) error {
 		return fmt.Errorf("setting oom_score_adj to %d: %v", scoreAdj, err)
 	}
 	return nil
+}
+
+// processExiting returns true if the given process has begun to exit, from
+// the PF_EXITING flag in /proc/<pid>/stat.
+func processExiting(pid int) bool {
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return false
+	}
+	// The flags are the seventh field after the command name, which is in
+	// parentheses and may contain spaces.
+	stat := string(data)
+	fields := strings.Fields(stat[strings.LastIndexByte(stat, ')')+1:])
+	if len(fields) < 7 {
+		return false
+	}
+	const pfExiting = 0x4
+	flags, err := strconv.ParseUint(fields[6], 10, 64)
+	return err == nil && flags&pfExiting != 0
 }
 
 // populateStats populates event with stats estimates based on cgroups and the
