@@ -522,6 +522,11 @@ type Args struct {
 	// -1 otherwise. It must stay open for the lifetime of the sandbox unless
 	// the Loader closes it when no directfs access is needed.
 	ProcSelfFD int
+
+	// MemoryCgroupFDs are FDs to memory.current, memory.stat and memory.max of
+	// the host cgroup that limits the sandbox's memory, or empty.
+	MemoryCgroupFDs []int
+
 	// GoferFilestoreFDs are FDs to the regular files that will back the tmpfs or
 	// overlayfs mount for certain gofer mounts.
 	GoferFilestoreFDs []int
@@ -868,6 +873,16 @@ func New(args Args) (*Loader, error) {
 		return nil, fmt.Errorf("creating memory file: %w", err)
 	}
 	l.k.SetMemoryFile(mf)
+	if len(args.MemoryCgroupFDs) == 3 && args.Conf.MemoryLimitHeadroom > 0 {
+		fds := args.MemoryCgroupFDs
+		mf.SetHostMemoryLimit(pgalloc.NewHostMemoryLimit(
+			os.NewFile(uintptr(fds[0]), "memory.current"),
+			os.NewFile(uintptr(fds[1]), "memory.stat"),
+			os.NewFile(uintptr(fds[2]), "memory.max"),
+			args.Conf.MemoryLimitHeadroom))
+		l.k.EnableOOMKiller()
+		log.Infof("Keeping %d bytes free below the host cgroup's memory limit", args.Conf.MemoryLimitHeadroom)
+	}
 	args.StartupTimer.Reached("memory file created")
 
 	// Create VDSO.

@@ -430,6 +430,13 @@ type Config struct {
 	// GPUs. 0 means no limit.
 	NVProxyGPUMemoryLimit uint64 `flag:"nvproxy-gpu-memory-limit"`
 
+	// MemoryLimitHeadroom is the memory, in bytes, that the sandbox keeps free
+	// below the memory limit of its host cgroup when the cgroup has no swap:
+	// an allocation that would take it closer makes the Sentry kill the
+	// application process that uses the most memory, as a guest kernel's OOM
+	// killer would. 0 leaves the limit to the host's OOM killer alone.
+	MemoryLimitHeadroom uint64 `flag:"memory-limit-headroom"`
+
 	// TPUProxy enables support for TPUs.
 	TPUProxy bool `flag:"tpuproxy"`
 
