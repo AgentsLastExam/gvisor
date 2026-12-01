@@ -25,6 +25,7 @@ import (
 	"strings"
 
 	"golang.org/x/sys/unix"
+	"gvisor.dev/gvisor/pkg/log"
 )
 
 // DeviceAny matches any device major or minor number in a DeviceRule.
@@ -132,6 +133,15 @@ func (c *cgroupV2) AllowDevices(rules []DeviceRule) error {
 	}
 	prog, err := bpfProgLoad(insns)
 	if err != nil {
+		if _, rootless := hostUIDOfRoot(); rootless && errors.Is(err, unix.EPERM) {
+			// As root of a user namespace that an unprivileged host user
+			// owns, as under rootless Docker, runsc cannot load a BPF
+			// program; runc ignores device cgroup errors there too. The
+			// host's permissions still apply to every device the sandbox
+			// opens.
+			log.Warningf("Skipping the device filter of rootless cgroup %q: %v", c.MakePath(""), err)
+			return nil
+		}
 		return fmt.Errorf("loading device filter: %w", err)
 	}
 	defer unix.Close(prog)
