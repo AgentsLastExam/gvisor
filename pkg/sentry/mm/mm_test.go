@@ -419,6 +419,61 @@ func TestGetAllocationDirection(t *testing.T) {
 }
 
 // readPinnedRange returns the current contents of the pinned range pr.
+// TestGrowingMappingsKeepContiguousPMAs tests that two private mappings that
+// grow a page at a time, alternately, as a program grows two heaps, each keep
+// few pmas rather than one per page: pages allocated next to an earlier pma
+// continue its range in the MemoryFile.
+func TestGrowingMappingsKeepContiguousPMAs(t *testing.T) {
+	const pages = 256
+	ctx := contexttest.Context(t)
+	mm := testMemoryManager(ctx, t)
+	defer mm.DecUsers(ctx)
+
+	var regions [2]hostarch.Addr
+	for i := range regions {
+		addr, err := mm.MMap(ctx, memmap.MMapOpts{
+			Length:   pages * pageSize,
+			Private:  true,
+			Perms:    hostarch.NoAccess,
+			MaxPerms: hostarch.AnyAccess,
+		})
+		if err != nil {
+			t.Fatalf("MMap got err %v want nil", err)
+		}
+		regions[i] = addr
+	}
+	for i := hostarch.Addr(0); i < pages; i++ {
+		for _, region := range regions {
+			addr := region + i*pageSizeAddr
+			if err := mm.MProtect(addr, pageSize, hostarch.ReadWrite, false); err != nil {
+				t.Fatalf("MProtect got err %v want nil", err)
+			}
+			if _, err := mm.CopyOut(ctx, addr, []byte{byte(i)}, usermem.IOOpts{}); err != nil {
+				t.Fatalf("CopyOut got err %v want nil", err)
+			}
+		}
+	}
+	for _, region := range regions {
+		mm.activeMu.RLock()
+		n := 0
+		for pseg := mm.pmas.LowerBoundSegment(region); pseg.Ok() && pseg.Start() < region+pages*pageSizeAddr; pseg = pseg.NextSegment() {
+			n++
+		}
+		mm.activeMu.RUnlock()
+		// The second page cannot continue the first, which the other
+		// region's first page follows.
+		if n > 2 {
+			t.Errorf("mapping at %#x has %d pmas for %d pages, want at most 2", region, n, pages)
+		}
+		b := make([]byte, 1)
+		for i := hostarch.Addr(0); i < pages; i++ {
+			if _, err := mm.CopyIn(ctx, region+i*pageSizeAddr, b, usermem.IOOpts{}); err != nil || b[0] != byte(i) {
+				t.Fatalf("CopyIn of page %d got %d, err %v, want %d", i, b[0], err, byte(i))
+			}
+		}
+	}
+}
+
 func readPinnedRange(t *testing.T, pr PinnedRange) []byte {
 	t.Helper()
 	ims, err := pr.File.MapInternal(pr.FileRange(), hostarch.Read)

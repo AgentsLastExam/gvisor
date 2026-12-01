@@ -45,6 +45,7 @@ const (
 func TestFindAllocatable(t *testing.T) {
 	use4KPagesForTest(t)
 	page, hugepage := uint64(hostarch.PageSize), uint64(hostarch.HugePageSize)
+	const room = 2 << 20 // left beside an allocation that cannot continue another
 	for _, test := range []struct {
 		name string
 		// Initial state:
@@ -53,8 +54,9 @@ func TestFindAllocatable(t *testing.T) {
 		// Allocation parameters:
 		length  uint64
 		huge    bool
-		recycle bool
-		dir     Direction
+		recycle  bool
+		dir      Direction
+		adjacent uint64
 		// Expected outcome:
 		want uint64
 	}{
@@ -604,6 +606,83 @@ func TestFindAllocatable(t *testing.T) {
 			dir:     TopDown,
 			want:    chunkSize - 2*hugepage,
 		},
+		{
+			name:      "bottom-up allocation continues an adjacent allocation",
+			chunkHuge: []bool{false},
+			existing: []existingSegment{
+				{hugepage, hugepage + page, existingUsed},
+			},
+			length:   page,
+			recycle:  true,
+			adjacent: hugepage + page,
+			want:     hugepage + page,
+		},
+		{
+			name:      "top-down allocation continues an adjacent allocation",
+			chunkHuge: []bool{false},
+			existing: []existingSegment{
+				{hugepage, hugepage + page, existingUsed},
+			},
+			length:   page,
+			dir:      TopDown,
+			adjacent: hugepage,
+			want:     hugepage - page,
+		},
+		{
+			name:      "huge allocation continues an adjacent allocation",
+			chunkHuge: []bool{true},
+			existing: []existingSegment{
+				{hugepage, 2 * hugepage, existingUsed},
+			},
+			length:   hugepage,
+			huge:     true,
+			adjacent: 2 * hugepage,
+			want:     2 * hugepage,
+		},
+		{
+			name:      "bottom-up allocation that cannot continue leaves room on either side",
+			chunkHuge: []bool{false},
+			existing: []existingSegment{
+				{0, 2 * page, existingUsed},
+				{3 * page, 4 * page, existingWaste},
+			},
+			length:   page,
+			recycle:  true,
+			adjacent: page,
+			want:     4*page + room,
+		},
+		{
+			name:      "top-down allocation that cannot continue leaves room on either side",
+			chunkHuge: []bool{false},
+			existing: []existingSegment{
+				{chunkSize - 2*page, chunkSize, existingUsed},
+			},
+			length:   page,
+			dir:      TopDown,
+			adjacent: chunkSize - page,
+			want:     chunkSize - 2*page - room - page,
+		},
+		{
+			name:      "allocation that cannot continue past the end of the file leaves room on either side",
+			chunkHuge: []bool{false},
+			existing: []existingSegment{
+				{chunkSize - page, chunkSize, existingUsed},
+			},
+			length:   page,
+			adjacent: chunkSize,
+			want:     room,
+		},
+		{
+			name:      "allocation that cannot continue extends a full file to leave room on either side",
+			chunkHuge: []bool{false},
+			existing: []existingSegment{
+				{0, chunkSize - page, existingUsed},
+			},
+			length:   page,
+			recycle:  true,
+			adjacent: page,
+			want:     chunkSize - page + room,
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			// Build the fake MemoryFile.
@@ -653,8 +732,9 @@ func TestFindAllocatable(t *testing.T) {
 			alloc := allocState{
 				length: test.length,
 				opts: AllocOpts{
-					Huge: test.huge,
-					Dir:  test.dir,
+					Huge:     test.huge,
+					Dir:      test.dir,
+					Adjacent: test.adjacent,
 				},
 				huge: test.huge,
 			}

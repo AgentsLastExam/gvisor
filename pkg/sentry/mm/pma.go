@@ -219,6 +219,37 @@ func (mm *MemoryManager) getAllocationDirection(ar hostarch.AddrRange, vma *vma)
 	return pgalloc.BottomUp
 }
 
+// adjacentOffsetLocked returns the pgalloc.AllocOpts.Adjacent and Dir that let
+// a private pma of mm.mf that is allocated for ar in vma merge with a
+// neighbour, so that the AddressSpace can map both at once: the pma below ar
+// if it could merge, else the one above. If neither could, it returns 0 and
+// dir.
+//
+// +checklocksread:mm.activeMu
+func (mm *MemoryManager) adjacentOffsetLocked(ar hostarch.AddrRange, vma *vma, huge bool, dir pgalloc.Direction) (uint64, pgalloc.Direction) {
+	p := pma{
+		file:           mm.mf,
+		translatePerms: hostarch.AnyAccess,
+		effectivePerms: vma.effectivePerms,
+		maxPerms:       vma.maxPerms,
+		private:        true,
+		huge:           huge,
+	}
+	if prev := mm.pmas.FindSegment(ar.Start - 1); ar.Start != 0 && prev.Ok() && prev.End() == ar.Start {
+		p.off = prev.ValuePtr().off + uint64(prev.Range().Length())
+		if _, ok := (pmaSetFunctions{}).Merge(prev.Range(), *prev.ValuePtr(), ar, p); ok {
+			return p.off, pgalloc.BottomUp
+		}
+	}
+	if next := mm.pmas.FindSegment(ar.End); next.Ok() && next.Start() == ar.End && next.ValuePtr().off >= uint64(ar.Length()) {
+		p.off = next.ValuePtr().off - uint64(ar.Length())
+		if _, ok := (pmaSetFunctions{}).Merge(ar, p, next.Range(), *next.ValuePtr()); ok {
+			return next.ValuePtr().off, pgalloc.TopDown
+		}
+	}
+	return 0, dir
+}
+
 // getPMAsInternalLocked is equivalent to getPMAsLocked, with the following
 // exceptions:
 //
@@ -319,12 +350,14 @@ func (mm *MemoryManager) getPMAsInternalLocked(ctx context.Context, vseg vmaIter
 							}
 						}
 					}
+					adjacent, dir := mm.adjacentOffsetLocked(allocAR, vma, huge, allocDir)
 					allocOpts := pgalloc.AllocOpts{
-						Kind:    usage.Anonymous,
-						MemCgID: memCgID,
-						Mode:    pgalloc.AllocateUncommitted,
-						Huge:    huge,
-						Dir:     allocDir,
+						Kind:     usage.Anonymous,
+						MemCgID:  memCgID,
+						Mode:     pgalloc.AllocateUncommitted,
+						Huge:     huge,
+						Dir:      dir,
+						Adjacent: adjacent,
 					}
 					// If the allocation is hugepage-backed and
 					// callerIndirectCommit is true, the caller will commit every
@@ -480,12 +513,14 @@ func (mm *MemoryManager) getPMAsInternalLocked(ctx context.Context, vseg vmaIter
 					// Copy contents.
 					huge := mm.mf.HugepagesEnabled() && copyAR.IsHugePageAligned()
 					reader := safemem.BlockSeqReader{Blocks: ims}
+					adjacent, dir := mm.adjacentOffsetLocked(copyAR, vma, huge, allocDir)
 					fr, err := mm.mf.Allocate(uint64(copyAR.Length()), pgalloc.AllocOpts{
 						Kind:       usage.Anonymous,
 						MemCgID:    memCgID,
 						Mode:       pgalloc.AllocateAndWritePopulate,
 						Huge:       huge,
-						Dir:        allocDir,
+						Dir:        dir,
+						Adjacent:   adjacent,
 						ReaderFunc: reader.ReadToBlocks,
 					})
 					if _, ok := err.(safecopy.BusError); ok {
