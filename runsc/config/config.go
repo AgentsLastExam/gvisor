@@ -425,6 +425,11 @@ type Config struct {
 	// unsupported driver version.
 	NVProxyAllowUnsupportedDriver bool `flag:"nvproxy-allow-unsupported-driver"`
 
+	// NVProxyGPUMemoryLimit is the most device memory, in bytes, that the
+	// sandbox's applications may allocate through nvproxy on each of its
+	// GPUs. 0 means no limit.
+	NVProxyGPUMemoryLimit uint64 `flag:"nvproxy-gpu-memory-limit"`
+
 	// TPUProxy enables support for TPUs.
 	TPUProxy bool `flag:"tpuproxy"`
 

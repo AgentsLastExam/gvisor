@@ -51,6 +51,7 @@ const (
 	flagQDisc                   = "qdisc"
 	flagQDiscTBFRate            = "qdisc-tbf-rate"
 	flagQDiscTBFBurst           = "qdisc-tbf-burst"
+	flagNVProxyGPUMemoryLimit   = "nvproxy-gpu-memory-limit"
 	flagInSandboxCgroup         = "in-sandbox-cgroup"
 	flagNetworkProxyPath        = "network-proxy-path"
 	flagNetgofer                = "netgofer"
@@ -204,6 +205,7 @@ func RegisterFlags(flagSet *flag.FlagSet) {
 	flagSet.Bool("nvproxy-docker", false, "LEGACY: Injects nvidia-container-runtime-hook as a prestart hook. Try to use nvidia-container-runtime or `docker run --gpus` instead. Or manually add nvidia-container-runtime-hook as a prestart hook and set up NVIDIA_VISIBLE_DEVICES container environment variable.")
 	flagSet.String("nvproxy-driver-version", "", "NVIDIA driver ABI version to use. If empty, autodetect installed driver version. The special value 'latest' may also be used to use the latest ABI.")
 	flagSet.Bool("nvproxy-allow-unsupported-driver", false, "allow nvproxy to be initialized with an unsupported driver version.")
+	flagSet.Uint64(flagNVProxyGPUMemoryLimit, 0, "the most device memory, in bytes, that the sandbox may allocate through nvproxy on each of its GPUs; an allocation beyond it fails as out of memory. Memory the driver allocates for itself and managed (unified) memory are not counted. 0 means no limit.")
 	flagSet.String("nvproxy-allowed-driver-capabilities", "utility,compute", "Comma separated list of NVIDIA driver capabilities that are allowed to be requested by the container. If 'all' is specified here, it is resolved to all driver capabilities supported in nvproxy. If 'all' is requested by the container, it is resolved to this list.")
 	flagSet.Bool("rdmaproxy", false, "WIP: enable RDMA support for containers with /dev/infiniband/uverbs* devices.")
 	flagSet.Bool("tpuproxy", false, "LEGACY: enable support for TPU devices. TPU support gets automatically enabled if TPU devices are present in the OCI spec.")
@@ -241,6 +243,7 @@ var overrideAllowlist = map[string]struct {
 	flagQDisc:                   {check: checkQDisc},
 	flagQDiscTBFRate:            {check: checkQDiscTBFRate},
 	flagQDiscTBFBurst:           {check: checkQDiscTBFBurst},
+	flagNVProxyGPUMemoryLimit:   {check: checkNVProxyGPUMemoryLimit},
 	flagInSandboxCgroup:         {},
 }
 
@@ -311,6 +314,22 @@ func checkQDiscTBFBurst(c *Config, name string, value string) error {
 	if c.TBFBurst != 0 && v > c.TBFBurst {
 		return fmt.Errorf("%s=%d exceeds runtime-configured burst %d; raising the limit requires flag %q to be enabled",
 			name, v, c.TBFBurst, flagAllowFlagOverride)
+	}
+	return nil
+}
+
+// checkNVProxyGPUMemoryLimit ensures an annotation can only set a GPU memory
+// limit or lower (or match) the runtime-configured one; raising or removing
+// (0) it would weaken operator policy. A runtime-configured limit of 0 means
+// the operator hasn't set one, so any pod-supplied limit is accepted.
+func checkNVProxyGPUMemoryLimit(c *Config, name string, value string) error {
+	v, err := strconv.ParseUint(value, 0, 64)
+	if err != nil {
+		return fmt.Errorf("invalid %s annotation %q: %w", name, value, err)
+	}
+	if c.NVProxyGPUMemoryLimit != 0 && (v == 0 || v > c.NVProxyGPUMemoryLimit) {
+		return fmt.Errorf("%s=%d would raise or remove runtime-configured limit %d; that requires flag %q to be enabled",
+			name, v, c.NVProxyGPUMemoryLimit, flagAllowFlagOverride)
 	}
 	return nil
 }

@@ -20,8 +20,10 @@
 // Lock ordering:
 //
 // - nvproxy.fdsMu
+// - nvproxy.vidmemFDMu or uvmFDMemmapFile.vidmemOpMu, before rootClient.objsMu
 // - rootClient.objsMu
 //   - nvproxy.clientsMu
+//   - nvproxy.vidmemMu
 package nvproxy
 
 import (
@@ -58,6 +60,10 @@ type Options struct {
 
 	// If UseDevGofer is true, open device files via gofer.
 	UseDevGofer bool
+
+	// GPUMemoryLimit is the most device memory, in bytes, that the sandbox
+	// may allocate on each GPU; see vidmem.go. 0 means no limit.
+	GPUMemoryLimit uint64
 }
 
 // Register registers all devices implemented by this package, and specified by
@@ -88,6 +94,12 @@ func Register(vfsObj *vfs.VirtualFilesystem, opts *Options) (*DeviceInfo, error)
 		procDriverNvidiaParams: opts.HostSettings.ProcDriverNvidiaParams,
 		frontendFDs:            make(map[*frontendFD]struct{}),
 		clients:                make(map[nvgpu.Handle]*rootClient),
+		vidmemLimit:            opts.GPUMemoryLimit,
+		vidmemUsed:             make(map[uint32]uint64),
+		vidmemCharges:          make(map[*vidmemCharge]struct{}),
+	}
+	if nvp.vidmemLimit != 0 {
+		log.Infof("nvproxy: GPU memory limit: %d bytes per GPU", nvp.vidmemLimit)
 	}
 	// Force ModifyDeviceFiles in /proc/driver/nvidia/params to 0. This is
 	// consistent with libnvidia-container's src/nvc_mount.c:mount_procfs().
@@ -250,6 +262,16 @@ type nvproxy struct {
 
 	clientsMu sync.RWMutex `state:"nosave"`
 	clients   map[nvgpu.Handle]*rootClient
+
+	// vidmemLimit is Options.GPUMemoryLimit. vidmemUsed is the device memory
+	// charged against it, in bytes, by device instance, and vidmemCharges are
+	// the charges; see vidmem.go. vidmemFDMu serializes the exports of objects
+	// to files and their imports.
+	vidmemLimit   uint64
+	vidmemFDMu    sync.Mutex `state:"nosave"`
+	vidmemMu      sync.Mutex `state:"nosave"`
+	vidmemUsed    map[uint32]uint64
+	vidmemCharges map[*vidmemCharge]struct{}
 }
 
 func nvproxyFromVFS(vfsObj *vfs.VirtualFilesystem) *nvproxy {

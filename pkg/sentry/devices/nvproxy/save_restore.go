@@ -193,7 +193,8 @@ func (nvp *nvproxy) afterLoad(ctx goContext.Context) {
 		panic(fmt.Sprintf("driver version %q not found in abis map", nvp.version))
 	}
 	nvp.abi = abiEntry.cons()
-	if dr := DeviceRemappingFromContext(ctx); dr != nil {
+	dr := DeviceRemappingFromContext(ctx)
+	if dr != nil {
 		// Remap frontendFDs to their new frontendDevices.
 		// frontendFD.vfsfd.VirtualDentry() will still point to the original
 		// dentry, so e.g. /proc/[pid]/fd/ will be incorrect, but we don't have
@@ -243,6 +244,8 @@ func (nvp *nvproxy) afterLoad(ctx goContext.Context) {
 			}
 		}
 	}
+	// Remap GPU memory charges likewise (vidmem.go).
+	nvp.vidmemAfterLoad(dr)
 
 	// Ensure that frontendFDs have host FDs before restoring objects that may
 	// use them.
