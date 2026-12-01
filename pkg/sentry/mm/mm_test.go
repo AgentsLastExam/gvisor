@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"io"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -419,6 +420,73 @@ func TestGetAllocationDirection(t *testing.T) {
 }
 
 // readPinnedRange returns the current contents of the pinned range pr.
+// windowFile is a memmap.File for TestMapFileWindows that may report being
+// mapped at addresses equal to its offsets.
+type windowFile struct {
+	memmap.NoMapInternal
+	addrEqualsOffset bool
+}
+
+func (*windowFile) IncRef(memmap.FileRange, uint32)      {}
+func (*windowFile) DecRef(memmap.FileRange)              {}
+func (*windowFile) DataFD(memmap.FileRange) (int, error) { return -1, nil }
+func (*windowFile) FD() int                              { return -1 }
+func (f *windowFile) AddrEqualsFileOffset() bool         { return f.addrEqualsOffset }
+
+// mapFileRecorder is a platform.AddressSpace that records MapFile calls.
+type mapFileRecorder struct {
+	platform.AddressSpace
+	maps []hostarch.AddrRange
+}
+
+func (r *mapFileRecorder) MapFile(addr hostarch.Addr, f memmap.File, fr memmap.FileRange, at hostarch.AccessType, precommit bool) error {
+	r.maps = append(r.maps, hostarch.AddrRange{addr, addr + hostarch.Addr(fr.Length())})
+	return nil
+}
+func (*mapFileRecorder) Unmap(hostarch.Addr, uint64) {}
+func (*mapFileRecorder) Release()                    {}
+
+// TestMapFileWindows tests that a pma over 1 GiB is mapped in 1 GiB-aligned
+// windows, so that a fatal signal can stop the mapping between them, unless
+// its file must be mapped at addresses equal to its offsets, as UVM's are,
+// which is mapped with one call.
+func TestMapFileWindows(t *testing.T) {
+	ctx := contexttest.Context(t)
+	mm := testMemoryManager(ctx, t)
+	defer mm.DecUsers(ctx)
+	ar := hostarch.AddrRange{1 << 30, 4 << 30}
+	for _, test := range []struct {
+		file *windowFile
+		want []hostarch.AddrRange
+	}{
+		{&windowFile{}, []hostarch.AddrRange{{1 << 30, 2 << 30}, {2 << 30, 3 << 30}, {3 << 30, 4 << 30}}},
+		{&windowFile{addrEqualsOffset: true}, []hostarch.AddrRange{ar}},
+	} {
+		as := &mapFileRecorder{}
+		mm.activeMu.Lock()
+		mm.as = as
+		mm.pmas.Insert(mm.pmas.FindGap(ar.Start), ar, pma{
+			file:           test.file,
+			off:            uint64(ar.Start),
+			translatePerms: hostarch.AnyAccess,
+			effectivePerms: hostarch.ReadWrite,
+			maxPerms:       hostarch.AnyAccess,
+		})
+		for _, effect := range []memmap.MMapPlatformEffect{memmap.PlatformEffectDefault, memmap.PlatformEffectPopulate} {
+			as.maps = nil
+			if err := mm.mapASLocked(ctx, mm.pmas.FindSegment(ar.Start), ar, effect); err != nil {
+				t.Errorf("mapASLocked: %v", err)
+			}
+			if !slices.Equal(as.maps, test.want) {
+				t.Errorf("file %+v, effect %v: MapFile calls %v, want %v", *test.file, effect, as.maps, test.want)
+			}
+		}
+		mm.pmas.RemoveRange(ar)
+		mm.as = nil
+		mm.activeMu.Unlock()
+	}
+}
+
 func readPinnedRange(t *testing.T, pr PinnedRange) []byte {
 	t.Helper()
 	ims, err := pr.File.MapInternal(pr.FileRange(), hostarch.Read)
