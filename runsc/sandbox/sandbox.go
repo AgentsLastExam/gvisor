@@ -1620,10 +1620,28 @@ func (s *Sandbox) createSandboxProcess(conf *config.Config, args *Args) error {
 			mem = memLimit
 		}
 		if conf.MemoryLimitHeadroom > 0 && memLimit != math.MaxUint64 {
-			if files := memoryCgroupFiles(s.CgroupJSON.Cgroup); files != nil {
+			if files := memoryCgroupFiles(s.CgroupJSON.Cgroup.MakePath("memory")); files != nil {
 				donations.DonateAndClose("memory-cgroup-fds", files...)
 			}
 		}
+	} else if dir := conf.EnclosingMemoryCgroup; dir != "" {
+		if !conf.IgnoreCgroups || conf.MemoryLimitHeadroom == 0 {
+			return fmt.Errorf("enclosing-memory-cgroup requires ignore-cgroups and memory-limit-headroom")
+		}
+		data, err := os.ReadFile(filepath.Join(dir, "memory.max"))
+		if err != nil {
+			return fmt.Errorf("reading enclosing memory limit: %w", err)
+		}
+		limit, err := strconv.ParseUint(strings.TrimSpace(string(data)), 10, 64)
+		if err != nil || limit <= conf.MemoryLimitHeadroom {
+			return fmt.Errorf("invalid enclosing memory limit %q", data)
+		}
+		files := memoryCgroupFiles(dir)
+		if files == nil {
+			return fmt.Errorf("cannot monitor enclosing memory cgroup %q", dir)
+		}
+		mem = min(mem, limit)
+		donations.DonateAndClose("memory-cgroup-fds", files...)
 	}
 	cmd.Args = append(cmd.Args, "--total-memory", strconv.FormatUint(mem, 10))
 	productName, err := specutils.ProductName(args.Spec)
@@ -3584,8 +3602,7 @@ func rootfsUpperTarFlags(p string) int {
 // memory below the limit (config.Config.MemoryLimitHeadroom). It returns nil
 // if the cgroup is not v2, or if it may swap: the host can then reclaim the
 // Sentry's memory file, and the host's OOM killer is left to act as before.
-func memoryCgroupFiles(cg cgroup.Cgroup) []*os.File {
-	dir := cg.MakePath("memory")
+func memoryCgroupFiles(dir string) []*os.File {
 	read := func(dir, name string) string {
 		data, err := os.ReadFile(filepath.Join(dir, name))
 		if err != nil {

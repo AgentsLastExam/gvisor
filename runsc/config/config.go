@@ -437,6 +437,10 @@ type Config struct {
 	// killer would. 0 leaves the limit to the host's OOM killer alone.
 	MemoryLimitHeadroom uint64 `flag:"memory-limit-headroom"`
 
+	// EnclosingMemoryCgroup is an externally managed cgroup v2 directory.
+	// Its limit applies to the sandbox without runsc creating or joining a cgroup.
+	EnclosingMemoryCgroup string `flag:"enclosing-memory-cgroup"`
+
 	// TPUProxy enables support for TPUs.
 	TPUProxy bool `flag:"tpuproxy"`
 
