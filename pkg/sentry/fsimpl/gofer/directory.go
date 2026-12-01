@@ -132,8 +132,8 @@ func (fs *filesystem) newSyntheticDentry(opts *createSyntheticOpts) *dentry {
 			ino:        fs.nextIno(),
 			devMinor:   fs.devMinor,
 			mode:       atomicbitops.FromUint32(uint32(opts.mode)),
-			uid:        atomicbitops.FromUint32(uint32(opts.kuid)),
-			gid:        atomicbitops.FromUint32(uint32(opts.kgid)),
+			uid:        atomicbitops.FromUint32(fs.ownerUID(uint32(opts.kuid))),
+			gid:        atomicbitops.FromUint32(fs.ownerGID(uint32(opts.kgid))),
 			blockSize:  atomicbitops.FromUint32(uint32(hostarch.PageSize)), // arbitrary
 			atime:      atomicbitops.FromInt64(now),
 			mtime:      atomicbitops.FromInt64(now),
