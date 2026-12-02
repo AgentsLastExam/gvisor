@@ -117,6 +117,11 @@ func (i *subtasksInode) IterDirents(ctx context.Context, mnt *vfs.Mount, cb vfs.
 	return offset, nil
 }
 
+// subtasksFD is an open /proc/[pid]/task. Its task is the thread group leader,
+// which stays a zombie, and in the thread group, until the whole group has exited
+// and been reaped; the directory lists the group until then, as Linux's does
+// while the leader's pid has a task.
+//
 // +stateify savable
 type subtasksFD struct {
 	kernfs.GenericDirectoryFD
@@ -127,7 +132,7 @@ type subtasksFD struct {
 // +checklocksexclude:fd.GenericDirectoryFD.mu
 // +checklocksexclude:fd.GenericDirectoryFD.children.mu
 func (fd *subtasksFD) IterDirents(ctx context.Context, cb vfs.IterDirentsCallback) error {
-	if fd.task.ExitState() >= kernel.TaskExitZombie {
+	if fd.task.ExitState() == kernel.TaskExitDead {
 		return linuxerr.ENOENT
 	}
 	return fd.GenericDirectoryFD.IterDirents(ctx, cb)
@@ -138,7 +143,7 @@ func (fd *subtasksFD) IterDirents(ctx context.Context, cb vfs.IterDirentsCallbac
 // +checklocksexclude:fd.GenericDirectoryFD.mu
 // +checklocksexclude:fd.GenericDirectoryFD.children.mu
 func (fd *subtasksFD) Seek(ctx context.Context, offset int64, whence int32) (int64, error) {
-	if fd.task.ExitState() >= kernel.TaskExitZombie {
+	if fd.task.ExitState() == kernel.TaskExitDead {
 		return 0, linuxerr.ENOENT
 	}
 	return fd.GenericDirectoryFD.Seek(ctx, offset, whence)
@@ -146,7 +151,7 @@ func (fd *subtasksFD) Seek(ctx context.Context, offset int64, whence int32) (int
 
 // Stat implements vfs.FileDescriptionImpl.Stat.
 func (fd *subtasksFD) Stat(ctx context.Context, opts vfs.StatOptions) (linux.Statx, error) {
-	if fd.task.ExitState() >= kernel.TaskExitZombie {
+	if fd.task.ExitState() == kernel.TaskExitDead {
 		return linux.Statx{}, linuxerr.ENOENT
 	}
 	return fd.GenericDirectoryFD.Stat(ctx, opts)
@@ -154,7 +159,7 @@ func (fd *subtasksFD) Stat(ctx context.Context, opts vfs.StatOptions) (linux.Sta
 
 // SetStat implements vfs.FileDescriptionImpl.SetStat.
 func (fd *subtasksFD) SetStat(ctx context.Context, opts vfs.SetStatOptions) error {
-	if fd.task.ExitState() >= kernel.TaskExitZombie {
+	if fd.task.ExitState() == kernel.TaskExitDead {
 		return linuxerr.ENOENT
 	}
 	return fd.GenericDirectoryFD.SetStat(ctx, opts)
