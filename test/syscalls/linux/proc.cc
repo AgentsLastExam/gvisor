@@ -3222,6 +3222,47 @@ TEST(ProcTask, NewThreadAppears) {
       DirContains("/proc/self/task", TaskFiles({child1.Tid()}), {}));
 }
 
+// A thread group leader that has exited while another thread runs is a zombie
+// that /proc/[pid]/task still lists, with the live thread, until the group has
+// exited and been reaped.
+TEST(ProcTask, ExitedLeaderListsItsThreads) {
+  const auto rest = [] {
+    const pid_t pid = getpid();
+    const std::string status = absl::StrCat("/proc/", pid, "/status");
+    const std::string task = absl::StrCat("/proc/", pid, "/task");
+    ScopedThread reader([&] {
+      for (int i = 0; i < 1000; ++i) {
+        const PosixErrorOr<std::string> contents = GetContents(status);
+        TEST_CHECK(contents.ok());
+        if (absl::StrContains(contents.ValueOrDie(), "State:\tZ")) {
+          const int fd = open(task.c_str(), O_RDONLY | O_DIRECTORY);
+          TEST_PCHECK(fd >= 0);
+          struct stat st;
+          TEST_PCHECK(fstat(fd, &st) == 0);
+          TEST_PCHECK(close(fd) == 0);
+          const PosixErrorOr<std::vector<std::string>> names = ListDir(task, true);
+          TEST_CHECK(names.ok());
+          std::vector<std::string> sorted = names.ValueOrDie();
+          std::sort(sorted.begin(), sorted.end());
+          std::vector<std::string> want = {absl::StrCat(pid),
+                                           absl::StrCat(syscall(SYS_gettid))};
+          std::sort(want.begin(), want.end());
+          TEST_CHECK(sorted == want);
+          const PosixErrorOr<std::string> leader =
+              GetContents(absl::StrCat(task, "/", pid, "/status"));
+          TEST_CHECK(leader.ok());
+          TEST_CHECK(absl::StrContains(leader.ValueOrDie(), "State:\tZ"));
+          _exit(0);
+        }
+        absl::SleepFor(absl::Milliseconds(10));
+      }
+      _exit(1);
+    });
+    syscall(SYS_exit, 0);
+  };
+  EXPECT_THAT(InForkedProcess(rest), IsPosixErrorOkAndHolds(0));
+}
+
 TEST(ProcTask, KilledThreadsDisappear) {
   BlockingChild child1;
   EXPECT_NO_ERRNO(
