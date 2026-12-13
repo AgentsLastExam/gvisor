@@ -2531,6 +2531,48 @@ TEST(ProcPidStatusTest, ValuesAreTabDelimited) {
   }
 }
 
+// Mems_allowed is a bitmap as Linux prints one, in words of 32 bits, the most
+// significant first, whose set bits are the nodes Mems_allowed_list names.
+TEST(ProcPidStatusTest, MemsAllowedIsABitmapOfTheListedNodes) {
+  std::string status_str =
+      ASSERT_NO_ERRNO_AND_VALUE(GetContents("/proc/self/status"));
+  const auto status = ASSERT_NO_ERRNO_AND_VALUE(ParseProcStatus(status_str));
+  const auto mask = status.find("Mems_allowed");
+  const auto list = status.find("Mems_allowed_list");
+  ASSERT_NE(mask, status.end());
+  ASSERT_NE(list, status.end());
+
+  std::vector<std::string> words = absl::StrSplit(mask->second, ',');
+  absl::flat_hash_set<int> in_mask;
+  for (size_t i = 0; i < words.size(); i++) {
+    uint32_t word;
+    ASSERT_TRUE(absl::SimpleHexAtoi(words[i], &word)) << mask->second;
+    if (i > 0) {
+      EXPECT_EQ(words[i].size(), size_t{8}) << mask->second;
+    }
+    for (int bit = 0; bit < 32; bit++) {
+      if (word & (uint32_t{1} << bit)) {
+        in_mask.insert(static_cast<int>(words.size() - 1 - i) * 32 + bit);
+      }
+    }
+  }
+  absl::flat_hash_set<int> in_list;
+  for (absl::string_view range : absl::StrSplit(list->second, ',')) {
+    std::vector<std::string> ends = absl::StrSplit(range, '-');
+    int first, last;
+    ASSERT_TRUE(absl::SimpleAtoi(ends.front(), &first)) << list->second;
+    ASSERT_TRUE(absl::SimpleAtoi(ends.back(), &last)) << list->second;
+    for (int node = first; node <= last; node++) {
+      in_list.insert(node);
+    }
+  }
+  EXPECT_EQ(in_mask, in_list) << mask->second << " " << list->second;
+  if (IsRunningOnGvisor()) {
+    // A mask of 1024 bits, as kernels built with CONFIG_NODES_SHIFT=10 print.
+    EXPECT_EQ(words.size(), size_t{32}) << mask->second;
+  }
+}
+
 // Threads properly counts running threads.
 //
 // TODO(mpratt): Test zombied threads while the thread group leader is still

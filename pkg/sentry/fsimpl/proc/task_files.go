@@ -1110,7 +1110,7 @@ func (s *statusFD) Generate(ctx context.Context, buf *bytes.Buffer) error {
 	fmt.Fprintf(buf, "Seccomp:\t%d\n", s.task.SeccompMode())
 	// We unconditionally report a single NUMA node. See
 	// pkg/sentry/syscalls/linux/sys_mempolicy.go.
-	fmt.Fprintf(buf, "Mems_allowed:\t1\n")
+	fmt.Fprintf(buf, "Mems_allowed:\t%s\n", memsAllowed)
 	fmt.Fprintf(buf, "Mems_allowed_list:\t0\n")
 	fmt.Fprintf(buf, "voluntary_ctxt_switches:\t%d\n", s.task.CPUStats().VoluntarySwitches)
 	// Involuntary context switches are unsupported because Go runtime
@@ -1118,6 +1118,17 @@ func (s *statusFD) Generate(ctx context.Context, buf *bytes.Buffer) error {
 	fmt.Fprintf(buf, "nonvoluntary_ctxt_switches:\t0\n")
 	return nil
 }
+
+// maxNumNodes is the number of bits in Linux's nodemask_t, MAX_NUMNODES, as
+// kernels built with CONFIG_NODES_SHIFT=10 have it, as Debian's and Ubuntu's are.
+const maxNumNodes = 1024
+
+// memsAllowed is /proc/[pid]/status's Mems_allowed: node 0 alone, in a mask of
+// maxNumNodes bits, printed as Linux's bitmap_print_to_pagebuf prints one, in
+// words of 32 bits, the most significant first. Programs size their tables of
+// NUMA nodes by its length: libcuda indexes one with each GPU's NUMA node,
+// which may be far above 0.
+var memsAllowed = strings.Repeat("00000000,", maxNumNodes/32-1) + "00000001"
 
 // ioUsage is the /proc/[pid]/io and /proc/[pid]/task/[tid]/io data provider.
 type ioUsage interface {
