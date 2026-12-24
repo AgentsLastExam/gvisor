@@ -83,9 +83,13 @@ func getDriverDefs(t *testing.T, runner *parser.Runner, version nvconf.DriverVer
 func TestStructDefinitionParity(t *testing.T) {
 	nvproxy.Init()
 
-	nvproxy.ForEachSupportDriver(func(version nvconf.DriverVersion, _ nvproxy.Checksums) {
+	// Each runner checks out a driver tree and parses its headers.
+	slots := make(chan struct{}, 5)
+	for _, version := range nvproxy.SupportedDrivers() {
 		t.Run(version.String(), func(t *testing.T) {
 			t.Parallel()
+			slots <- struct{}{}
+			defer func() { <-slots }()
 			runner := createParserRunner(t)
 
 			nvproxyIoctls, defs := getDriverDefs(t, runner, version)
@@ -158,7 +162,7 @@ func TestStructDefinitionParity(t *testing.T) {
 				}
 			}
 		})
-	})
+	}
 }
 
 // checkSimpleRecord checks that a record is still a simple ioctl.

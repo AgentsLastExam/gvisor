@@ -70,7 +70,11 @@ First, determine the new version's correct position in `nvproxy`'s version tree.
 
 ### Step 2: Calculate the Driver Checksum
 
-The version tree requires a SHA256 checksum of the official NVIDIA driver
+Orbit also registers exact preinstalled Host versions with matching proxied
+struct definitions. These entries are checked by the parity test and excluded
+from installer tooling and the hardware qualification matrix below.
+
+The version tree for installable drivers requires a SHA256 checksum of the official NVIDIA driver
 installer (`.runfile`) for verification. You can calculate this using the
 provided tool:
 

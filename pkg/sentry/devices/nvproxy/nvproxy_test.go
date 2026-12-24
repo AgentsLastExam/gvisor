@@ -34,13 +34,12 @@ func TestInit(t *testing.T) {
 	}
 }
 
-// TestAllSupportedHashesPresent tests that all the supported versions in nvproxy have hash entries
-// in this tool's map. If you're here because of failures run:
+// TestInstallerHashesPresent checks both hashes for each packaged installer. If you're here because of failures run:
 // `make sudo TARGETS=//tools/gpu:main ARGS="validate_checksum"`and fix mismatches.
-func TestAllSupportedHashesPresent(t *testing.T) {
+func TestInstallerHashesPresent(t *testing.T) {
 	Init()
 	for version, abi := range abis {
-		if !abi.supported {
+		if !abi.supported || abi.preinstalled {
 			continue
 		}
 		if abi.checksums.X86_64 == "" || abi.checksums.ARM64 == "" {
@@ -416,5 +415,25 @@ func TestFilterCapabilities(t *testing.T) {
 				t.Errorf("Filters(%q) returned %d total ioctl rules, expected %d", caps.String(), gotTotalIoctls, wantTotalIoctls)
 			}
 		})
+	}
+}
+
+func TestPreinstalledDrivers(t *testing.T) {
+	Init()
+	for _, v := range []nvconf.DriverVersion{
+		nvconf.NewDriverVersion(535, 161, 8),
+		nvconf.NewDriverVersion(550, 54, 14),
+		nvconf.NewDriverVersion(570, 153, 2),
+		nvconf.NewDriverVersion(580, 82, 7),
+	} {
+		if !abis[v].supported || abis[v].cons == nil {
+			t.Errorf("missing ABI for %v", v)
+		}
+		if _, ok := ExpectedDriverChecksum(v); ok {
+			t.Errorf("unexpected installer for %v", v)
+		}
+	}
+	if abis[nvconf.NewDriverVersion(535, 161, 9)].supported {
+		t.Error("unexpected matching by version prefix")
 	}
 }

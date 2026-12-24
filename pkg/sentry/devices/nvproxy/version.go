@@ -94,9 +94,10 @@ func (c Checksums) Checksum() (string, error) {
 
 // driverABIEntry is the registry entry for a driver version.
 type driverABIEntry struct {
-	cons      driverABIFunc // lazy constructor for the driverABI
-	checksums Checksums     // SHA256 of the .run installer
-	supported bool
+	cons         driverABIFunc // lazy constructor for the driverABI
+	checksums    Checksums     // SHA256 of the .run installer
+	supported    bool
+	preinstalled bool // Host ABI only. No installer is distributed for this entry by Orbit.
 }
 
 // driverABI defines the Nvidia kernel driver ABI proxied at a given version.
@@ -1631,6 +1632,106 @@ func Init() {
 			return abi
 		})
 		_ = addDriverABI(620, 70, 10, "bbb776fd040c92504af9dfd286f1f7c4dca50740ce1b60042985b7251a099154", "69f650a209aa0358b63691875b58e2f98d00843c6ee1be57b64020758b08488c", v620_70_06)
+
+		// Exact additional host versions with matching NVIDIA ioctl layouts.
+		// The parity test checks their headers too. These registrations do not
+		// authorize downloading or installing any additional driver binaries.
+		installed := func(major, minor, patch int, cons driverABIFunc) {
+			version := nvconf.NewDriverVersion(major, minor, patch)
+			if abis[version].supported {
+				panic(fmt.Sprintf("duplicate NVIDIA driver %v", version))
+			}
+			abis[version] = driverABIEntry{cons: cons, supported: true, preinstalled: true}
+		}
+		installed(535, 43, 24, v535_104_05)
+		installed(535, 43, 25, v535_104_05)
+		installed(535, 43, 28, v535_104_05)
+		installed(535, 146, 2, v535_104_05)
+		installed(535, 154, 5, v535_104_05)
+		installed(535, 161, 7, v535_104_05)
+		installed(535, 161, 8, v535_104_05)
+		installed(535, 171, 4, v535_104_05)
+		installed(535, 183, 1, v535_104_05)
+		installed(535, 216, 1, v535_104_05)
+		installed(535, 216, 3, v535_104_05)
+		installed(535, 230, 2, v535_104_05)
+		installed(545, 23, 6, v545_23_06)
+		installed(545, 23, 8, v545_23_06)
+		installed(545, 29, 2, v545_23_06)
+		installed(545, 29, 3, v545_23_06)
+		installed(545, 29, 6, v545_23_06)
+		installed(550, 40, 7, v550_40_07)
+		installed(550, 54, 14, v550_54_14)
+		installed(550, 54, 15, v550_54_14)
+		installed(550, 90, 7, v550_90_07)
+		installed(550, 107, 2, v550_90_07)
+		installed(550, 127, 5, v550_90_07)
+		installed(550, 127, 8, v550_90_07)
+		installed(550, 144, 3, v550_90_07)
+		installed(560, 28, 3, v560_28_03)
+		installed(560, 31, 2, v560_28_03)
+		installed(560, 35, 3, v560_28_03)
+		installed(565, 57, 1, v565_57_01)
+		installed(570, 86, 15, v570_86_15)
+		installed(570, 86, 16, v570_86_15)
+		installed(570, 123, 1, v570_86_15)
+		installed(570, 123, 6, v570_86_15)
+		installed(570, 123, 7, v570_86_15)
+		installed(570, 123, 10, v570_86_15)
+		installed(570, 123, 11, v570_86_15)
+		installed(570, 123, 14, v570_86_15)
+		installed(570, 123, 18, v570_86_15)
+		installed(570, 123, 19, v570_86_15)
+		installed(570, 124, 4, v570_86_15)
+		installed(570, 133, 7, v570_86_15)
+		installed(570, 148, 8, v570_86_15)
+		installed(570, 153, 2, v570_86_15)
+		installed(570, 158, 1, v570_86_15)
+		installed(575, 51, 2, v575_51_02)
+		installed(575, 51, 3, v575_51_02)
+		installed(575, 57, 8, v575_51_02)
+		installed(575, 64, 3, v575_51_02)
+		installed(575, 64, 5, v575_51_02)
+		installed(580, 76, 5, v580_65_06)
+		installed(580, 82, 7, v580_65_06)
+		installed(580, 82, 9, v580_65_06)
+		installed(580, 94, 2, v580_65_06)
+		installed(580, 94, 3, v580_65_06)
+		installed(580, 94, 6, v580_65_06)
+		installed(580, 94, 10, v580_65_06)
+		installed(580, 94, 11, v580_65_06)
+		installed(580, 94, 13, v580_65_06)
+		installed(580, 94, 16, v580_65_06)
+		installed(580, 94, 17, v580_65_06)
+		installed(580, 94, 18, v580_65_06)
+		installed(580, 119, 2, v580_65_06)
+		installed(580, 126, 16, v580_65_06)
+		installed(580, 126, 18, v580_65_06)
+		installed(590, 44, 1, v590_44_01)
+		installed(595, 44, 2, v595_44_02)
+		installed(595, 44, 3, v595_44_02)
+		installed(595, 44, 5, v595_44_02)
+		installed(595, 44, 6, v595_44_02)
+		installed(595, 44, 7, v595_44_02)
+		installed(595, 44, 8, v595_44_02)
+		installed(595, 44, 9, v595_44_02)
+		installed(595, 44, 10, v595_44_02)
+		installed(595, 44, 11, v595_44_02)
+		installed(595, 44, 13, v595_44_02)
+		installed(595, 44, 14, v595_44_02)
+		installed(595, 44, 15, v595_44_02)
+		installed(595, 44, 16, v595_44_02)
+		installed(595, 45, 4, v595_44_02)
+		installed(595, 58, 3, v595_44_02)
+		installed(595, 71, 5, v595_44_02)
+		installed(595, 91, 7, v595_91_07)
+		installed(595, 99, 2, v595_91_07)
+		installed(595, 104, 2, v595_91_07)
+		installed(595, 112, 13, v595_91_07)
+		installed(610, 43, 2, v610_43_02)
+		installed(610, 43, 3, v610_43_02)
+		installed(620, 73, 4, v620_70_06)
+		installed(620, 85, 2, v620_70_06)
 	})
 }
 
@@ -1685,11 +1786,12 @@ func newDriverStruct(paramType reflect.Type, name string) DriverStruct {
 	}
 }
 
-// ForEachSupportDriver calls f on all supported drivers.
+// ForEachSupportDriver calls f for drivers with installer metadata.
+// Use SupportedDrivers for the runtime ABI list.
 // Precondition: Init() must have been called.
 func ForEachSupportDriver(f func(version nvconf.DriverVersion, checksums Checksums)) {
 	for version, abi := range abis {
-		if abi.supported {
+		if abi.supported && !abi.preinstalled {
 			f(version, abi.checksums)
 		}
 	}
@@ -1726,7 +1828,7 @@ func SupportedDrivers() []nvconf.DriverVersion {
 // Precondition: Init() must have been called.
 func ExpectedDriverChecksum(version nvconf.DriverVersion) (Checksums, bool) {
 	abi, ok := abis[version]
-	if !ok || !abi.supported {
+	if !ok || !abi.supported || abi.preinstalled {
 		return Checksums{
 			X86_64: ChecksumNoDriver,
 			ARM64:  ChecksumNoDriver,
