@@ -1454,6 +1454,11 @@ func (c *Container) createGoferFilestoreInSelf(goferRootfs string, mountSrc stri
 		Mode:    0666,
 		Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_MAGICLINKS | unix.RESOLVE_NO_XDEV,
 	})
+	// A new single-component file cannot cross a mount. Reopening a
+	// shared filestore still requires openat2 to enforce NO_XDEV.
+	if err == unix.ENOSYS && createFlags&unix.O_EXCL != 0 {
+		filestoreFD, err = specutils.OpenChild(dirFD, fileName, createFlags, 0666)
+	}
 	if err != nil {
 		if err == unix.EEXIST {
 			// Note that if the same submount is mounted multiple times within the

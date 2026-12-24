@@ -39,6 +39,7 @@ import (
 	"gvisor.dev/gvisor/pkg/log"
 	"gvisor.dev/gvisor/pkg/marshal/primitive"
 	"gvisor.dev/gvisor/runsc/config"
+	"gvisor.dev/gvisor/runsc/specutils"
 )
 
 // LINT.IfChange
@@ -319,13 +320,7 @@ func (fd *controlFDLisa) getParentFD() (int, string, error) {
 	}
 	// As a defense-in-depth measure, do not follow symlinks in the parent's path
 	// to prevent attackers from redirecting the parent to a different location.
-	// Unlike openat(2), openat2(2) fails with EINVAL when O_PATH is combined
-	// with flags other than O_CLOEXEC, O_DIRECTORY and O_NOFOLLOW, so
-	// openFlags (which has O_NOCTTY) can't be used here.
-	parent, err := unix.Openat2(unix.AT_FDCWD, path.Dir(filePath), &unix.OpenHow{
-		Flags:   unix.O_PATH | unix.O_CLOEXEC | unix.O_NOFOLLOW,
-		Resolve: unix.RESOLVE_NO_SYMLINKS,
-	})
+	parent, err := specutils.OpenDirNoSymlinks(path.Dir(filePath))
 	return parent, path.Base(filePath), err
 }
 

@@ -1796,3 +1796,44 @@ func TestApplyResolvedMounts(t *testing.T) {
 		})
 	}
 }
+
+func TestLegacyPaths(t *testing.T) {
+	root := realTempDir(t)
+	if err := os.Mkdir(filepath.Join(root, "etc"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("etc", filepath.Join(root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	how := &unix.OpenHow{Flags: unix.O_CREAT | unix.O_EXCL | unix.O_CLOEXEC | unix.O_NOFOLLOW, Mode: 0644}
+	for _, tc := range []struct {
+		name string
+		want error
+	}{
+		{"link/hostname", unix.ELOOP},
+		{"etc/../hostname", unix.EXDEV},
+		{"etc/missing/hostname", unix.ENOENT},
+		{"etc/hostname", nil},
+		{"etc/hostname", unix.EEXIST},
+		{"link", unix.EEXIST},
+	} {
+		fd, err := createMountPointLegacy(root+"/"+tc.name, how)
+		if err == nil {
+			unix.Close(fd)
+		}
+		if !errors.Is(err, tc.want) {
+			t.Errorf("creating %q: got %v, want %v", tc.name, err, tc.want)
+		}
+	}
+	parent, err := walkDirNoSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(parent)
+	for _, name := range []string{"", ".", "..", "etc/hostname", "../other", "/tmp", "link"} {
+		if fd, err := OpenChild(parent, name, unix.O_RDONLY, 0); err == nil {
+			unix.Close(fd)
+			t.Errorf("opened unsafe name %q", name)
+		}
+	}
+}

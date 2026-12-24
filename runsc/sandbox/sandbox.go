@@ -781,6 +781,9 @@ func openCheckpointFile(dirFD int, dir, name string, flags int) (*os.File, error
 		how.Mode = 0644
 	}
 	fd, err := unix.Openat2(dirFD, name, &how)
+	if err == unix.ENOSYS {
+		fd, err = specutils.OpenChild(dirFD, name, int(how.Flags), uint32(how.Mode))
+	}
 	if err != nil {
 		return nil, err
 	}

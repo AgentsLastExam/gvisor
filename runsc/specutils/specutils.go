@@ -1016,6 +1016,81 @@ func SafeSetupAndMount(src, dst, typ string, flags uint32, procPath string) erro
 	return nil
 }
 
+// OpenDirNoSymlinks opens a directory without following any symlinks.
+func OpenDirNoSymlinks(dir string) (int, error) {
+	fd, err := unix.Openat2(unix.AT_FDCWD, dir, &unix.OpenHow{
+		Flags:   unix.O_PATH | unix.O_CLOEXEC | unix.O_NOFOLLOW | unix.O_DIRECTORY,
+		Resolve: unix.RESOLVE_NO_SYMLINKS,
+	})
+	if err != unix.ENOSYS {
+		return fd, err
+	}
+	return walkDirNoSymlinks(dir)
+}
+
+// walkDirNoSymlinks pins each directory before resolving its child on hosts
+// without openat2. Never normalize away a component before checking it.
+func walkDirNoSymlinks(dir string) (int, error) {
+	if dir == "" {
+		return -1, unix.ENOENT
+	}
+	const flags = unix.O_DIRECTORY | unix.O_PATH | unix.O_NOFOLLOW | unix.O_CLOEXEC
+	start := "."
+	if path.IsAbs(dir) {
+		start = "/"
+	}
+	fd, err := unix.Open(start, flags, 0)
+	if err != nil {
+		return -1, err
+	}
+	for part := range strings.SplitSeq(dir, "/") {
+		switch part {
+		case "", ".":
+			continue
+		case "..":
+			unix.Close(fd)
+			return -1, unix.EXDEV
+		}
+		next, err := unix.Openat(fd, part, flags, 0)
+		if err == unix.ENOTDIR {
+			// O_DIRECTORY on a symlink reports ENOTDIR. Match openat2's
+			// diagnostic without ever opening the target.
+			var buf [1]byte
+			if _, linkErr := unix.Readlinkat(fd, part, buf[:]); linkErr == nil {
+				err = unix.ELOOP
+			}
+		}
+		unix.Close(fd)
+		if err != nil {
+			return -1, err
+		}
+		fd = next
+	}
+	return fd, nil
+}
+
+// OpenChild opens one named child of dirFD without following symlinks.
+// Reject paths that would require resolving more than one component.
+func OpenChild(dirFD int, name string, flags int, mode uint32) (int, error) {
+	if name == "" || name == "." || name == ".." || strings.Contains(name, "/") {
+		return -1, unix.EXDEV
+	}
+	return unix.Openat(dirFD, name, flags|unix.O_NOFOLLOW, mode)
+}
+
+func createMountPointLegacy(dst string, how *unix.OpenHow) (int, error) {
+	dir, name := path.Split(dst)
+	if dir == "" {
+		dir = "."
+	}
+	parent, err := walkDirNoSymlinks(dir)
+	if err != nil {
+		return -1, err
+	}
+	defer unix.Close(parent)
+	return OpenChild(parent, name, int(how.Flags), uint32(how.Mode))
+}
+
 // CreateMountPointFile creates an empty regular file at dst for a file mount
 // point. It does nothing if dst already exists, including as a symlink or
 // another file type: the caller must verify dst before it mounts on it. It
@@ -1035,6 +1110,9 @@ func CreateMountPointFile(dst string) error {
 	)
 	for {
 		fd, err = unix.Openat2(unix.AT_FDCWD, dst, how)
+		if err == unix.ENOSYS {
+			fd, err = createMountPointLegacy(dst, how)
+		}
 		if err != unix.EINTR {
 			break
 		}
