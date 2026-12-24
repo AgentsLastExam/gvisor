@@ -204,7 +204,11 @@ support accordingly. Conversely, to manage versioning complexity, `nvproxy` will
 shrink the window as drivers are removed from GKE. This strategy ensures a
 streamlined process and avoids unbounded growth in `nvproxy`'s versioning.
 
-To see what drivers a given `runsc` version officially supports, run:
+Orbit's fork also accepts exact preinstalled versions checked against NVIDIA
+headers. These additional versions have no installer metadata or continuous
+hardware qualification. Check CUDA on each target machine.
+
+To see what drivers a given `runsc` version accepts by default, run:
 
 ```
 $ runsc nvproxy list-supported-drivers
