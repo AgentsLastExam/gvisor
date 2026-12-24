@@ -21,6 +21,7 @@ go_library(
         "//pkg/log",
         "//pkg/marshal/primitive",
         "//runsc/config",
+        "//runsc/specutils",
         "@org_golang_x_sys//unix:go_default_library",
     ],
 )
