@@ -214,6 +214,41 @@ func TestUnaccountedUsage(t *testing.T) {
 	}
 }
 
+// Restoring through mmap must reserve space even for an allocated zero
+// page without turning the gap between two pages into a full allocation.
+func TestRestoreReservesOnlyLiveDiskRanges(t *testing.T) {
+	f := newSaveTestMemoryFile(t, "", true /* diskBacked */)
+	fr, err := f.Allocate(2*reserveBlockSize, AllocOpts{Mode: AllocateUncommitted})
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := uint64(hostarch.PageSize)
+	left := memmap.FileRange{Start: fr.Start, End: fr.Start + page}
+	right := memmap.FileRange{Start: fr.End - page, End: fr.End}
+	f.DecRef(memmap.FileRange{Start: left.End, End: right.Start})
+	defer f.DecRef(left)
+	defer f.DecRef(right)
+	pwritePage(t, f, left, 0, 1)
+	var checkpoint bytes.Buffer
+	if err := f.SaveTo(t.Context(), &checkpoint, &SaveOpts{ExcludeCommittedZeroPages: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	restored := newSaveTestMemoryFile(t, "", true /* diskBacked */)
+	if err := restored.LoadFrom(t.Context(), &checkpoint, &LoadOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	defer restored.DecRef(left)
+	defer restored.DecRef(right)
+	var st unix.Stat_t
+	if err := unix.Fstat(restored.FD(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := uint64(st.Blocks)*512, 2*page; got != want {
+		t.Errorf("restored disk allocation: got %d bytes, want %d", got, want)
+	}
+}
+
 func TestSaveToPreservesContents(t *testing.T) {
 	for _, tc := range []struct {
 		name            string

@@ -1216,6 +1216,21 @@ func (f *MemoryFile) LoadFrom(ctx context.Context, r io.Reader, opts *LoadOpts) 
 	}
 	defer madviseWG.Wait()
 
+	// Allocate reserves disk space before the first mapped write. Both
+	// loaders bypass Allocate. Restore only the allocated ranges, including
+	// zero pages omitted from the stream. Rounding to reserveBlockSize here
+	// would refill holes punched in partially occupied blocks.
+	if f.opts.DiskBackedFile {
+		for seg := f.memAcct.FirstSegment(); seg.Ok(); seg = seg.NextSegment() {
+			if err := f.commitFile(seg.Range()); err != nil {
+				if err == unix.EOPNOTSUPP {
+					break // As in reserve, the file does not support fallocate.
+				}
+				return fmt.Errorf("reserving restored file range %v: %w", seg.Range(), err)
+			}
+		}
+	}
+
 	// Register this MemoryFile with async page loading if a pages file has
 	// been provided.
 	var amfl *asyncMemoryFileLoad
