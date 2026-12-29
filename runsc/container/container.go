@@ -229,6 +229,14 @@ func New(conf *config.Config, args Args) (*Container, error) {
 	log.Debugf("Create container, cid: %s, rootDir: %q", args.ID, conf.RootDir)
 
 	args.FSRestoreImagePaths = slices.DeleteFunc(slices.Clone(args.FSRestoreImagePaths), func(p string) bool { return p == "" })
+	if paths, err := conf.OverlayRestorePaths(); err != nil {
+		return nil, err
+	} else if len(paths) != 0 {
+		if len(args.FSRestoreImagePaths) != 0 || args.CheckpointDirPath != "" || specutils.RootfsTarUpperPath(args.Spec) != "" {
+			return nil, fmt.Errorf("--overlay-restore conflicts with another restore source")
+		}
+		args.FSRestoreImagePaths = paths
+	}
 	if specutils.IsRootContainer(args.Spec) && len(args.FSRestoreImagePaths) == 0 && args.CheckpointDirPath != "" {
 		if sandbox.HasFSCheckpointManifest(args.CheckpointDirPath) {
 			args.FSRestoreImagePaths = []string{args.CheckpointDirPath}
