@@ -770,6 +770,19 @@ func TestOverride(t *testing.T) {
 	})
 }
 
+func TestOverlayRestorePaths(t *testing.T) {
+	for _, value := range []string{"null", "[]", "{}", `["relative"]`, `["/a",""]`, `["/a\u0000b"]`} {
+		c := Config{OverlayRestore: value}
+		if _, err := c.OverlayRestorePaths(); err == nil {
+			t.Errorf("accepted invalid overlay-restore %q", value)
+		}
+	}
+	c := Config{OverlayRestore: `["/snapshot:a","/snapshot b,1"]`}
+	if got, err := c.OverlayRestorePaths(); err != nil || !slices.Equal(got, []string{"/snapshot:a", "/snapshot b,1"}) {
+		t.Errorf("OverlayRestorePaths() = %q, %v", got, err)
+	}
+}
+
 func TestOverrideDisabled(t *testing.T) {
 	testFlags := flag.NewFlagSet("test", flag.ContinueOnError)
 	RegisterFlags(testFlags)
@@ -778,6 +791,9 @@ func TestOverrideDisabled(t *testing.T) {
 		t.Fatal(err)
 	}
 	const errMsg = "flag override disabled"
+	if err := c.Override(testFlags, "overlay-restore", `["/host"]`, false); err == nil || !strings.Contains(err.Error(), errMsg) {
+		t.Errorf("untrusted overlay restore override: %v", err)
+	}
 	if err := c.Override(testFlags, "root", "path", false); err == nil || !strings.Contains(err.Error(), errMsg) {
 		t.Errorf("Override() wrong error: %v", err)
 	}
