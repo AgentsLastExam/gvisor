@@ -18,6 +18,7 @@
 package config
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"path/filepath"
@@ -545,6 +546,11 @@ type Config struct {
 	// AllowRootfsTarAnnotation indicates whether the rootfs tar annotation
 	// should be allowed.
 	AllowRootfsTarAnnotation bool `flag:"allow-rootfs-tar-annotation"`
+
+	// OverlayRestore carries filesystem checkpoint paths through OCI runtimes
+	// that cannot pass create subcommand flags. Like --fs-restore-image-path,
+	// these paths name trusted files on the host.
+	OverlayRestore string `flag:"overlay-restore"`
 
 	// ControlRPCStopTimeout is the grace period given to in-flight RPCs on
 	// the sandbox control (urpc) socket when the sandbox is shutting down.
@@ -1495,6 +1501,24 @@ func (m OverlayMedium) HostFileDir() string {
 		panic(fmt.Sprintf("anonymous overlay medium = %q does not have %v prefix", m, AnonOverlayPrefix))
 	}
 	return strings.TrimPrefix(string(m), AnonOverlayPrefix)
+}
+
+// OverlayRestorePaths parses the host paths supplied by a trusted launcher.
+// JSON keeps paths containing commas, colons or spaces unambiguous.
+func (c *Config) OverlayRestorePaths() ([]string, error) {
+	if c.OverlayRestore == "" {
+		return nil, nil
+	}
+	var paths []string
+	if err := json.Unmarshal([]byte(c.OverlayRestore), &paths); err != nil || len(paths) == 0 {
+		return nil, fmt.Errorf("--overlay-restore requires a non-empty JSON array of paths")
+	}
+	for _, p := range paths {
+		if !filepath.IsAbs(p) || strings.ContainsRune(p, 0) {
+			return nil, fmt.Errorf("--overlay-restore requires absolute host paths, got %q", p)
+		}
+	}
+	return paths, nil
 }
 
 // Overlay2 holds the configuration for setting up overlay filesystems for the
