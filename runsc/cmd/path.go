@@ -19,10 +19,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"golang.org/x/sys/unix"
 	"gvisor.dev/gvisor/pkg/log"
+	"gvisor.dev/gvisor/runsc/specutils"
 )
 
 // absBundleDir returns `bundleDir` as an absolute, symlink-resolved path.
@@ -75,6 +77,11 @@ func checkSymlinkFreeDir(path string) error {
 	// - `O_DIRECTORY` fails with `ENOTDIR` on other files.
 	how := unix.OpenHow{Flags: unix.O_WRONLY | unix.O_DIRECTORY | unix.O_CLOEXEC, Resolve: unix.RESOLVE_NO_SYMLINKS}
 	fd, err := ignoringEINTR(func() (int, error) { return unix.Openat2(unix.AT_FDCWD, path, &how) })
+	if err == unix.ENOSYS {
+		// Older hosts can pin and check each component separately.
+		_, err := ignoringEINTR(func() (int, error) { return 0, specutils.CheckBundleDirNoSymlinks(path) })
+		return err
+	}
 	if err == unix.EISDIR {
 		return nil
 	}
@@ -92,6 +99,9 @@ func statx(path string, flags int) (*unix.Statx_t, error) {
 		var stat unix.Statx_t
 		return &stat, unix.Statx(unix.AT_FDCWD, path, flags|unix.AT_NO_AUTOMOUNT, mask, &stat)
 	})
+	if err == unix.ENOSYS || (err == nil && stat.Mask&unix.STATX_MNT_ID == 0) {
+		return statFromFD(path, flags)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("statx %q: %w", path, err)
 	}
@@ -99,6 +109,44 @@ func statx(path string, flags int) (*unix.Statx_t, error) {
 		return nil, fmt.Errorf("statx of %q gives no inode number or mount ID", path)
 	}
 	return stat, nil
+}
+
+// statFromFD obtains the mount ID on hosts without STATX_MNT_ID. Read
+// both identifiers from the same pinned file, even if the path changes.
+func statFromFD(path string, flags int) (*unix.Statx_t, error) {
+	openFlags := unix.O_PATH | unix.O_CLOEXEC
+	if flags&unix.AT_SYMLINK_NOFOLLOW != 0 {
+		openFlags |= unix.O_NOFOLLOW
+	}
+	fd, err := ignoringEINTR(func() (int, error) { return unix.Open(path, openFlags, 0) })
+	if err != nil {
+		return nil, err
+	}
+	defer unix.Close(fd)
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return nil, err
+	}
+	info, err := os.ReadFile(fmt.Sprintf("/proc/self/fdinfo/%d", fd))
+	if err != nil {
+		return nil, err
+	}
+	for line := range strings.SplitSeq(string(info), "\n") {
+		if value, ok := strings.CutPrefix(line, "mnt_id:"); ok {
+			id, err := strconv.ParseUint(strings.TrimSpace(value), 10, 64)
+			if err != nil {
+				return nil, err
+			}
+			return &unix.Statx_t{
+				Mask:      unix.STATX_INO | unix.STATX_MNT_ID,
+				Ino:       st.Ino,
+				Dev_major: unix.Major(st.Dev),
+				Dev_minor: unix.Minor(st.Dev),
+				Mnt_id:    id,
+			}, nil
+		}
+	}
+	return nil, fmt.Errorf("no mount ID for %q in fdinfo", path)
 }
 
 // checkSameFile fails if `resolved` is not the file that `path` refers to.

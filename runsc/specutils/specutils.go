@@ -1085,12 +1085,22 @@ func OpenDirNoSymlinks(dir string) (int, error) {
 	if err != unix.ENOSYS {
 		return fd, err
 	}
-	return walkDirNoSymlinks(dir)
+	return walkDirNoSymlinks(dir, false /* allowParent */)
+}
+
+// CheckBundleDirNoSymlinks checks a bundle directory on hosts without
+// openat2. Bundle paths can contain parent components, unlike mount paths.
+func CheckBundleDirNoSymlinks(dir string) error {
+	fd, err := walkDirNoSymlinks(dir, true /* allowParent */)
+	if err != nil {
+		return err
+	}
+	return unix.Close(fd)
 }
 
 // walkDirNoSymlinks pins each directory before resolving its child on hosts
 // without openat2. Never normalize away a component before checking it.
-func walkDirNoSymlinks(dir string) (int, error) {
+func walkDirNoSymlinks(dir string, allowParent bool) (int, error) {
 	if dir == "" {
 		return -1, unix.ENOENT
 	}
@@ -1108,8 +1118,10 @@ func walkDirNoSymlinks(dir string) (int, error) {
 		case "", ".":
 			continue
 		case "..":
-			unix.Close(fd)
-			return -1, unix.EXDEV
+			if !allowParent {
+				unix.Close(fd)
+				return -1, unix.EXDEV
+			}
 		}
 		next, err := unix.Openat(fd, part, flags, 0)
 		if err == unix.ENOTDIR {
@@ -1143,7 +1155,7 @@ func createMountPointLegacy(dst string, how *unix.OpenHow) (int, error) {
 	if dir == "" {
 		dir = "."
 	}
-	parent, err := walkDirNoSymlinks(dir)
+	parent, err := walkDirNoSymlinks(dir, false /* allowParent */)
 	if err != nil {
 		return -1, err
 	}

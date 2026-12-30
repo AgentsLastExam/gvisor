@@ -1971,7 +1971,17 @@ func TestLegacyPaths(t *testing.T) {
 			t.Errorf("creating %q: got %v, want %v", tc.name, err, tc.want)
 		}
 	}
-	parent, err := walkDirNoSymlinks(root)
+	for _, tc := range []struct {
+		path string
+		want error
+	}{
+		{"etc/../etc/.", nil}, {"link/../etc", unix.ELOOP}, {"missing/../etc", unix.ENOENT},
+	} {
+		if err := CheckBundleDirNoSymlinks(root + "/" + tc.path); !errors.Is(err, tc.want) {
+			t.Errorf("checking bundle %q: got %v, want %v", tc.path, err, tc.want)
+		}
+	}
+	parent, err := walkDirNoSymlinks(root, false /* allowParent */)
 	if err != nil {
 		t.Fatal(err)
 	}

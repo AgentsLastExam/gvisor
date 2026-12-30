@@ -222,3 +222,33 @@ func TestEvalSymlinks(t *testing.T) {
 		}
 	}
 }
+
+// TestBundleFileIdentity compares both ways of identifying a bundle, including
+// the final symlink itself when the caller requests AT_SYMLINK_NOFOLLOW.
+func TestBundleFileIdentity(t *testing.T) {
+	dir := t.TempDir()
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{dir, link, "/proc"} {
+		for _, flags := range []int{0, unix.AT_SYMLINK_NOFOLLOW} {
+			got, err := statFromFD(path, flags)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var want unix.Statx_t
+			if err := unix.Statx(unix.AT_FDCWD, path, flags, unix.STATX_INO|unix.STATX_MNT_ID, &want); err == unix.ENOSYS {
+				t.Skip("statx unavailable")
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if want.Mask&unix.STATX_MNT_ID == 0 {
+				t.Skip("statx lacks mount IDs")
+			}
+			if got.Ino != want.Ino || got.Mnt_id != want.Mnt_id || got.Dev_major != want.Dev_major || got.Dev_minor != want.Dev_minor {
+				t.Errorf("%q flags %d: fd identity %+v differs from statx %+v", path, flags, got, want)
+			}
+		}
+	}
+}
